@@ -16,8 +16,9 @@ y obtiene una captura de la cámara integrada.
 - Envía avisos a los chats autorizados cuando comienza una impresión, termina o
   la impresora reporta un error o se detiene. Al comenzar, intenta adjuntar la
   miniatura renderizada por la impresora cuando está disponible. También avisa
-  cuando pierde la conexión con la impresora y cuando la recupera; limita los
-  avisos de caída a uno cada 10 minutos.
+  cuando pierde la conexión con la impresora y cuando la recupera. Avisa tras
+  tres fallos consecutivos, con reintentos de 5 a 60 segundos y un máximo de
+  una alerta de caída cada 10 minutos.
 - `/start` muestra un teclado persistente con accesos directos a los comandos.
 - Solo responde a los chat IDs incluidos en `ALLOWED_CHAT_IDS`.
 

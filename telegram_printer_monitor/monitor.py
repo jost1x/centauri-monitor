@@ -11,8 +11,14 @@ from telegram_printer_monitor.config import settings
 from telegram_printer_monitor.printer import CentauriPrinter
 from telegram_printer_monitor.printer_status import ACTIVE_PRINT_STATUSES
 
-MONITOR_RETRY_DELAY_SECONDS = 15
+MONITOR_RETRY_BASE_DELAY_SECONDS = 5
+MONITOR_RETRY_MAX_DELAY_SECONDS = 60
+CONNECTION_FAILURES_BEFORE_ALERT = 3
 CONNECTION_ALERT_COOLDOWN_SECONDS = 10 * 60
+
+
+def next_retry_delay(current_delay: float) -> float:
+    return min(current_delay * 2, MONITOR_RETRY_MAX_DELAY_SECONDS)
 
 
 @dataclass
@@ -81,6 +87,8 @@ async def monitor_prints(application: Application) -> None:
     filename: str | None = None
     first_status = True
     disconnected = False
+    consecutive_connection_failures = 0
+    retry_delay = MONITOR_RETRY_BASE_DELAY_SECONDS
     connection_alerts = ConnectionAlertCooldown(CONNECTION_ALERT_COOLDOWN_SECONDS)
 
     while True:
@@ -93,6 +101,8 @@ async def monitor_prints(application: Application) -> None:
                             "✅ Se recuperó la conexión con la impresora.",
                         )
                     disconnected = False
+                consecutive_connection_failures = 0
+                retry_delay = MONITOR_RETRY_BASE_DELAY_SECONDS
 
                 info = status.print_info
                 if info is None or info.status is None:
@@ -138,25 +148,31 @@ async def monitor_prints(application: Application) -> None:
         except asyncio.CancelledError:
             raise
         except Exception:
+            consecutive_connection_failures += 1
             if not disconnected:
                 logger.exception(
                     "Printer status monitor disconnected; retrying in {} seconds",
-                    MONITOR_RETRY_DELAY_SECONDS,
+                    retry_delay,
                 )
                 disconnected = True
             else:
                 logger.debug(
-                    "Printer remains disconnected; retrying in {} seconds",
-                    MONITOR_RETRY_DELAY_SECONDS,
+                    "Printer connection attempt {} failed; retrying in {} seconds",
+                    consecutive_connection_failures,
+                    retry_delay,
                 )
 
-            now = asyncio.get_running_loop().time()
-            if connection_alerts.on_disconnect(now):
-                await notify_chats(
-                    application,
-                    "⚠️ Se perdió la conexión con la impresora. Intentaré reconectar.",
-                )
-            await asyncio.sleep(MONITOR_RETRY_DELAY_SECONDS)
+            if consecutive_connection_failures >= CONNECTION_FAILURES_BEFORE_ALERT:
+                now = asyncio.get_running_loop().time()
+                if connection_alerts.on_disconnect(now):
+                    await notify_chats(
+                        application,
+                        "⚠️ Se perdió la conexión con la impresora tras "
+                        f"{consecutive_connection_failures} intentos. "
+                        "Seguiré intentando reconectar.",
+                    )
+            await asyncio.sleep(retry_delay)
+            retry_delay = next_retry_delay(retry_delay)
 
 
 async def start_monitor(application: Application) -> None:

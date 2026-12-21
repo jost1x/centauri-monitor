@@ -103,7 +103,7 @@ def test_monitor_notifies_once_for_disconnect_and_recovery(monkeypatch) -> None:
 
         async def watch_status(self):
             self.calls += 1
-            if self.calls <= 2:
+            if self.calls <= 3:
                 raise ConnectionError("printer offline")
                 yield  # Keep this a valid async generator.
             self.recovered.set()
@@ -113,24 +113,34 @@ def test_monitor_notifies_once_for_disconnect_and_recovery(monkeypatch) -> None:
     async def run() -> list[str]:
         printer = ReconnectingPrinter()
         app = make_application(printer)
+        sent_with_attempts: list[tuple[int, str]] = []
+
+        async def record_message(chat_id: int, message: str) -> None:
+            sent_with_attempts.append((printer.calls, message))
+
+        app.bot.send_message = AsyncMock(side_effect=record_message)
         monkeypatch.setattr(
             monitor_module,
             "settings",
             SimpleNamespace(allowed_chat_ids=[42]),
         )
-        monkeypatch.setattr(monitor_module, "MONITOR_RETRY_DELAY_SECONDS", 0)
+        monkeypatch.setattr(monitor_module, "MONITOR_RETRY_BASE_DELAY_SECONDS", 0)
         task = asyncio.create_task(monitor_prints(app))
         await printer.recovered.wait()
         await asyncio.sleep(0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        return [call.args[1] for call in app.bot.send_message.await_args_list]
+        return sent_with_attempts
 
     messages = asyncio.run(run())
     assert messages == [
-        "⚠️ Se perdió la conexión con la impresora. Intentaré reconectar.",
-        "✅ Se recuperó la conexión con la impresora.",
+        (
+            3,
+            "⚠️ Se perdió la conexión con la impresora tras 3 intentos. "
+            "Seguiré intentando reconectar.",
+        ),
+        (4, "✅ Se recuperó la conexión con la impresora."),
     ]
 
 
@@ -146,6 +156,16 @@ def test_connection_alert_cooldown_suppresses_flaps_and_allows_later_notice() ->
 
     assert cooldown.on_disconnect(now=700)
     assert cooldown.on_reconnect()
+
+
+def test_monitor_retry_backoff_doubles_and_caps() -> None:
+    delay = monitor_module.MONITOR_RETRY_BASE_DELAY_SECONDS
+    schedule = []
+    for _ in range(6):
+        schedule.append(delay)
+        delay = monitor_module.next_retry_delay(delay)
+
+    assert schedule == [5, 10, 20, 40, 60, 60]
 
 
 def test_thumbnail_fetch_retries_until_preview_is_available(monkeypatch) -> None:
