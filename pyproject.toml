@@ -3,7 +3,7 @@ name = "telegram-printer-monitor"
 version = "0.1.0"
 description = "Telegram monitoring bot for an Elegoo Centauri Carbon printer"
 readme = "README.md"
-requires-python = ">=3.14.10"
+requires-python = ">=3.14.11"
 dependencies = [
     "dynaconf>=3.2,<4",
     "loguru>=0.7,<1",

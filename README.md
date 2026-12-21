@@ -38,7 +38,7 @@ y obtiene una captura de la cámara integrada.
 
 ## Desarrollo
 
-Usa Python 3.14.10 (fijado en `.python-version`). Instala las dependencias de
+Usa Python 3.14.11 (fijado en `.python-version`). Instala las dependencias de
 desarrollo y ejecuta los chequeos:
 
 ```sh
