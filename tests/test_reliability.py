@@ -339,20 +339,24 @@ def test_video_handler_acknowledges_recording_before_sending_clip(monkeypatch) -
         async def reply_text(message):
             events.append(message)
 
-        async def reply_video(**_kwargs):
+        async def send_video(**_kwargs):
             events.append("video")
 
         printer = SimpleNamespace(record_video=AsyncMock(side_effect=record_video))
         message = SimpleNamespace(
             reply_text=AsyncMock(side_effect=reply_text),
-            reply_video=AsyncMock(side_effect=reply_video),
+            chat_id=42,
         )
         update = SimpleNamespace(
             effective_chat=SimpleNamespace(id=42),
             effective_message=message,
         )
+        app = SimpleNamespace(
+            bot_data={"printer": printer},
+            bot=SimpleNamespace(send_video=AsyncMock(side_effect=send_video)),
+        )
         context = SimpleNamespace(
-            application=SimpleNamespace(bot_data={"printer": printer}),
+            application=app,
             args=[],
         )
         monkeypatch.setattr(handlers_module, "ALLOWED_CHAT_IDS", {42})
@@ -363,6 +367,8 @@ def test_video_handler_acknowledges_recording_before_sending_clip(monkeypatch) -
         )
 
         await handlers_module.video(update, context)
+        task = app.bot_data["video_task"]
+        await task
         return events, message.reply_text
 
     events, reply_text = asyncio.run(run())
@@ -372,6 +378,132 @@ def test_video_handler_acknowledges_recording_before_sending_clip(monkeypatch) -
         "video",
     ]
     reply_text.assert_awaited_once()
+
+
+def test_video_handler_rejects_second_recording_while_first_runs(monkeypatch) -> None:
+    async def run() -> tuple[AsyncMock, AsyncMock]:
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def record_video(_path, _duration):
+            started.set()
+            await finish.wait()
+
+        printer = SimpleNamespace(record_video=AsyncMock(side_effect=record_video))
+        app = SimpleNamespace(
+            bot_data={"printer": printer},
+            bot=SimpleNamespace(send_video=AsyncMock(), send_message=AsyncMock()),
+        )
+
+        def make_update() -> tuple[SimpleNamespace, SimpleNamespace]:
+            message = SimpleNamespace(chat_id=42, reply_text=AsyncMock())
+            update = SimpleNamespace(
+                effective_chat=SimpleNamespace(id=42), effective_message=message
+            )
+            context = SimpleNamespace(application=app, args=[])
+            return update, context
+
+        monkeypatch.setattr(handlers_module, "ALLOWED_CHAT_IDS", {42})
+        monkeypatch.setattr(
+            handlers_module, "settings", SimpleNamespace(video_duration_seconds=8)
+        )
+        first_update, first_context = make_update()
+        second_update, second_context = make_update()
+        await handlers_module.video(first_update, first_context)
+        task = app.bot_data["video_task"]
+        await started.wait()
+        await handlers_module.video(second_update, second_context)
+        finish.set()
+        await task
+        return printer.record_video, second_update.effective_message.reply_text
+
+    record_video, reply_text = asyncio.run(run())
+    record_video.assert_awaited_once()
+    reply_text.assert_awaited_once_with(
+        "Ya hay una grabación en curso. Espera a que termine."
+    )
+
+
+def test_stop_confirmation_is_single_use_and_stops_only_once(monkeypatch) -> None:
+    async def run() -> tuple[AsyncMock, AsyncMock]:
+        token = "confirmation-token"
+        printer = SimpleNamespace(
+            status=AsyncMock(return_value=make_status(PrintStatus.PRINTING)),
+            stop=AsyncMock(),
+        )
+        pending = handlers_module.StopConfirmation(
+            chat_id=42,
+            message_id=501,
+            created_at=handlers_module.time.monotonic(),
+        )
+        app = SimpleNamespace(
+            bot_data={
+                "printer": printer,
+                "pending_stop_confirmations": {token: pending},
+            }
+        )
+        query = SimpleNamespace(
+            data=f"stop:yes:{token}",
+            message=SimpleNamespace(chat=SimpleNamespace(id=42), message_id=501),
+            answer=AsyncMock(),
+            edit_message_text=AsyncMock(),
+        )
+        update = SimpleNamespace(callback_query=query)
+        context = SimpleNamespace(application=app)
+        monkeypatch.setattr(handlers_module, "ALLOWED_CHAT_IDS", {42})
+
+        await handlers_module.stop_confirmation(update, context)
+        await handlers_module.stop_confirmation(update, context)
+        return printer.stop, query.answer
+
+    stop, answer = asyncio.run(run())
+    stop.assert_awaited_once()
+    assert answer.await_count == 2
+    assert answer.await_args.kwargs == {"show_alert": True}
+
+
+def test_stop_confirmation_rejects_expired_and_malformed_callbacks(monkeypatch) -> None:
+    async def run() -> tuple[AsyncMock, AsyncMock, AsyncMock]:
+        token = "expired-token"
+        printer = SimpleNamespace(
+            status=AsyncMock(return_value=make_status(PrintStatus.PRINTING)),
+            stop=AsyncMock(),
+        )
+        app = SimpleNamespace(
+            bot_data={
+                "printer": printer,
+                "pending_stop_confirmations": {
+                    token: handlers_module.StopConfirmation(
+                        chat_id=42,
+                        message_id=501,
+                        created_at=(
+                            handlers_module.time.monotonic()
+                            - handlers_module.STOP_CONFIRMATION_TTL_SECONDS
+                            - 1
+                        ),
+                    )
+                },
+            }
+        )
+        query = SimpleNamespace(
+            data=f"stop:yes:{token}",
+            message=SimpleNamespace(chat=SimpleNamespace(id=42), message_id=501),
+            answer=AsyncMock(),
+            edit_message_text=AsyncMock(),
+        )
+        update = SimpleNamespace(callback_query=query)
+        context = SimpleNamespace(application=app)
+        monkeypatch.setattr(handlers_module, "ALLOWED_CHAT_IDS", {42})
+        await handlers_module.stop_confirmation(update, context)
+        query.data = "stop:stop:unrecognized"
+        await handlers_module.stop_confirmation(update, context)
+        return printer.stop, printer.status, query.answer
+
+    stop, status, answer = asyncio.run(run())
+    stop.assert_not_awaited()
+    status.assert_not_awaited()
+    assert answer.await_count == 2
+    assert answer.await_args.kwargs == {"show_alert": True}
 
 
 def test_run_uses_bounded_telegram_bootstrap_retries(monkeypatch) -> None:

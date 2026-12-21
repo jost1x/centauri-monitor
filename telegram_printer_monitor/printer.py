@@ -229,6 +229,11 @@ class CentauriPrinter:
             process.kill()
             await process.communicate()
             raise RuntimeError("FFmpeg timed out while recording the camera") from None
+        except asyncio.CancelledError:
+            if process.returncode is None:
+                process.kill()
+            await process.communicate()
+            raise
         if process.returncode:
             message = stderr.decode(errors="replace").strip()
             raise RuntimeError(f"FFmpeg could not record the camera: {message}")

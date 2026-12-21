@@ -182,8 +182,10 @@ async def start_monitor(application: TelegramApplication) -> None:
 
 
 async def stop_monitor(application: TelegramApplication) -> None:
-    task = application.bot_data.get("monitor_task")
-    if task is not None:
+    for task_name in ("monitor_task", "video_task"):
+        task = application.bot_data.get(task_name)
+        if task is None:
+            continue
         task.cancel()
         try:
             await task

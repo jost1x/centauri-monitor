@@ -32,6 +32,7 @@ def build_application() -> TelegramApplication:
         .build()
     )
     application.bot_data["printer"] = CentauriPrinter()
+    application.bot_data["pending_stop_confirmations"] = {}
 
     application.add_handler(CommandHandler("id", chat_id))
     application.add_handler(CommandHandler("start", start))

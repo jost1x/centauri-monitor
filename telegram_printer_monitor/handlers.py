@@ -1,10 +1,13 @@
 """Telegram command and callback handlers."""
 
+import asyncio
 import tempfile
+import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
+from uuid import uuid4
 
 from loguru import logger
 from pycentauri.models import PrintStatus
@@ -33,12 +36,14 @@ from telegram_printer_monitor.printer_status import (
     status_label,
 )
 from telegram_printer_monitor.telegram_types import (
+    StopConfirmation,
     TelegramApplication,
     TelegramContext,
 )
 
 ALLOWED_CHAT_IDS = set(settings.allowed_chat_ids)
 VIDEO_DURATION_ARGUMENT_COUNT = 1
+STOP_CONFIRMATION_TTL_SECONDS = 120
 ControlName = Literal["pausar", "reanudar", "detener"]
 ControlOperation = Literal["pause", "resume", "stop"]
 UpdateHandler = Callable[[Update, ContextTypes.DEFAULT_TYPE], Coroutine[Any, Any, None]]
@@ -202,6 +207,13 @@ async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if message is None:
         return
 
+    typed_context = cast(TelegramContext, context)
+    application = cast(TelegramApplication, cast(Any, typed_context).application)
+    existing_task = application.bot_data.get("video_task")
+    if existing_task is not None and not existing_task.done():
+        await message.reply_text("Ya hay una grabación en curso. Espera a que termine.")
+        return
+
     duration = settings.video_duration_seconds
     if context.args:
         if len(context.args) != VIDEO_DURATION_ARGUMENT_COUNT:
@@ -225,30 +237,48 @@ async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             )
             return
 
+    await message.reply_text(
+        f"🎥 Inicié la grabación de {duration} segundos. "
+        "Te enviaré el video cuando termine."
+    )
+    task = asyncio.create_task(
+        record_and_send_video(application, message.chat_id, duration),
+        name="printer-video-recording",
+    )
+    application.bot_data["video_task"] = task
+
+
+async def record_and_send_video(
+    application: TelegramApplication, chat_id: int, duration: int
+) -> None:
     temporary_file = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
     video_path = Path(temporary_file.name)
     temporary_file.close()
     try:
-        await message.reply_text(
-            f"🎥 Inicié la grabación de {duration} segundos. "
-            "Te enviaré el video cuando termine."
-        )
-        await get_printer(context).record_video(video_path, duration)
+        await application.bot_data["printer"].record_video(video_path, duration)
         with video_path.open("rb") as clip:
-            await message.reply_video(
+            await application.bot.send_video(
+                chat_id=chat_id,
                 video=clip,
                 caption=f"Cámara de la impresora ({duration} s)",
             )
+    except asyncio.CancelledError:
+        raise
     except FileNotFoundError:
         logger.exception("FFmpeg executable was not found")
-        await message.reply_text(
-            "No encuentro FFmpeg en el servidor. Instálalo y vuelve a intentarlo."
+        await application.bot.send_message(
+            chat_id,
+            "No encuentro FFmpeg en el servidor. Instálalo y vuelve a intentarlo.",
         )
     except Exception:
         logger.exception("Could not record printer video")
-        await message.reply_text("No pude grabar el video de la cámara.")
+        await application.bot.send_message(
+            chat_id, "No pude grabar el video de la cámara."
+        )
     finally:
         video_path.unlink(missing_ok=True)
+        if application.bot_data.get("video_task") is asyncio.current_task():
+            del application.bot_data["video_task"]
 
 
 async def control(
@@ -283,18 +313,33 @@ async def control(
         return
 
     if command.needs_confirmation:
+        token = uuid4().hex
         keyboard = InlineKeyboardMarkup(
             [
                 [
                     InlineKeyboardButton(
-                        "Sí, detener impresión", callback_data="stop:yes"
+                        "Sí, detener impresión", callback_data=f"stop:yes:{token}"
                     ),
-                    InlineKeyboardButton("Cancelar", callback_data="stop:no"),
+                    InlineKeyboardButton("Cancelar", callback_data=f"stop:no:{token}"),
                 ]
             ]
         )
-        await message.reply_text(
+        confirmation_message = await message.reply_text(
             "¿Confirmas que quieres detener la impresión?", reply_markup=keyboard
+        )
+        application = cast(
+            TelegramApplication,
+            cast(Any, cast(TelegramContext, context)).application,
+        )
+        pending_confirmations = application.bot_data["pending_stop_confirmations"]
+        now = time.monotonic()
+        for pending_token, pending in tuple(pending_confirmations.items()):
+            if now - pending.created_at > STOP_CONFIRMATION_TTL_SECONDS:
+                del pending_confirmations[pending_token]
+        application.bot_data["pending_stop_confirmations"][token] = StopConfirmation(
+            chat_id=message.chat_id,
+            message_id=confirmation_message.message_id,
+            created_at=now,
         )
         return
 
@@ -328,8 +373,31 @@ async def stop_confirmation(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if query.message is None or query.message.chat.id not in ALLOWED_CHAT_IDS:
         await query.answer("No autorizado", show_alert=True)
         return
+    parts = (query.data or "").split(":")
+    if len(parts) != 3 or parts[0] != "stop" or parts[1] not in {"yes", "no"}:
+        await query.answer("Confirmación no válida.", show_alert=True)
+        return
+    action, token = parts[1], parts[2]
+    application = cast(
+        TelegramApplication, cast(Any, cast(TelegramContext, context)).application
+    )
+    pending = application.bot_data["pending_stop_confirmations"].get(token)
+    if (
+        pending is None
+        or pending.chat_id != query.message.chat.id
+        or pending.message_id != query.message.message_id
+    ):
+        await query.answer("Esta confirmación ya no está disponible.", show_alert=True)
+        return
+    if time.monotonic() - pending.created_at > STOP_CONFIRMATION_TTL_SECONDS:
+        del application.bot_data["pending_stop_confirmations"][token]
+        await query.answer(
+            "La confirmación venció. Ejecuta /detener nuevamente.", show_alert=True
+        )
+        return
+    del application.bot_data["pending_stop_confirmations"][token]
     await query.answer()
-    if query.data == "stop:no":
+    if action == "no":
         await query.edit_message_text("Acción cancelada.")
         return
     try:
