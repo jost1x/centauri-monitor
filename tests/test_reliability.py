@@ -134,6 +134,20 @@ def test_monitor_notifies_once_for_disconnect_and_recovery(monkeypatch) -> None:
     ]
 
 
+def test_connection_alert_cooldown_suppresses_flaps_and_allows_later_notice() -> None:
+    cooldown = monitor_module.ConnectionAlertCooldown(cooldown_seconds=600)
+
+    assert cooldown.on_disconnect(now=100)
+    assert not cooldown.on_disconnect(now=200)
+    assert cooldown.on_reconnect()
+
+    assert not cooldown.on_disconnect(now=400)
+    assert not cooldown.on_reconnect()
+
+    assert cooldown.on_disconnect(now=700)
+    assert cooldown.on_reconnect()
+
+
 def test_thumbnail_fetch_retries_until_preview_is_available(monkeypatch) -> None:
     async def run() -> bytes | None:
         printer = CentauriPrinter("printer.local")

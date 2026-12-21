@@ -1,6 +1,7 @@
 """Background print monitoring and Telegram notifications."""
 
 import asyncio
+from dataclasses import dataclass
 
 from loguru import logger
 from pycentauri.models import PrintStatus
@@ -11,6 +12,31 @@ from telegram_printer_monitor.printer import CentauriPrinter
 from telegram_printer_monitor.printer_status import ACTIVE_PRINT_STATUSES
 
 MONITOR_RETRY_DELAY_SECONDS = 15
+CONNECTION_ALERT_COOLDOWN_SECONDS = 10 * 60
+
+
+@dataclass
+class ConnectionAlertCooldown:
+    """Rate-limit loss notices and pair only delivered notices with recovery."""
+
+    cooldown_seconds: float
+    last_notified_at: float | None = None
+    recovery_pending: bool = False
+
+    def on_disconnect(self, now: float) -> bool:
+        if (
+            self.last_notified_at is not None
+            and now - self.last_notified_at < self.cooldown_seconds
+        ):
+            return False
+        self.last_notified_at = now
+        self.recovery_pending = True
+        return True
+
+    def on_reconnect(self) -> bool:
+        should_notify = self.recovery_pending
+        self.recovery_pending = False
+        return should_notify
 
 
 async def notify_print_started(
@@ -55,15 +81,17 @@ async def monitor_prints(application: Application) -> None:
     filename: str | None = None
     first_status = True
     disconnected = False
+    connection_alerts = ConnectionAlertCooldown(CONNECTION_ALERT_COOLDOWN_SECONDS)
 
     while True:
         try:
             async for status in printer.watch_status():
                 if disconnected:
-                    await notify_chats(
-                        application,
-                        "✅ Se recuperó la conexión con la impresora.",
-                    )
+                    if connection_alerts.on_reconnect():
+                        await notify_chats(
+                            application,
+                            "✅ Se recuperó la conexión con la impresora.",
+                        )
                     disconnected = False
 
                 info = status.print_info
@@ -110,16 +138,24 @@ async def monitor_prints(application: Application) -> None:
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception(
-                "Printer status monitor disconnected; retrying in {} seconds",
-                MONITOR_RETRY_DELAY_SECONDS,
-            )
             if not disconnected:
+                logger.exception(
+                    "Printer status monitor disconnected; retrying in {} seconds",
+                    MONITOR_RETRY_DELAY_SECONDS,
+                )
+                disconnected = True
+            else:
+                logger.debug(
+                    "Printer remains disconnected; retrying in {} seconds",
+                    MONITOR_RETRY_DELAY_SECONDS,
+                )
+
+            now = asyncio.get_running_loop().time()
+            if connection_alerts.on_disconnect(now):
                 await notify_chats(
                     application,
                     "⚠️ Se perdió la conexión con la impresora. Intentaré reconectar.",
                 )
-                disconnected = True
             await asyncio.sleep(MONITOR_RETRY_DELAY_SECONDS)
 
 
