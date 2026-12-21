@@ -16,7 +16,7 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-install-project
+RUN uv sync --frozen --no-install-project --no-dev
 
 COPY main.py ./
 COPY telegram_printer_monitor ./telegram_printer_monitor
