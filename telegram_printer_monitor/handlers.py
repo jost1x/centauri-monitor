@@ -21,9 +21,13 @@ from telegram_printer_monitor.config import (
     MIN_VIDEO_DURATION_SECONDS,
     settings,
 )
-from telegram_printer_monitor.printer import CentauriPrinter
+from telegram_printer_monitor.printer import (
+    STATUS_CACHE_TTL_SECONDS,
+    CentauriPrinter,
+)
 from telegram_printer_monitor.printer_status import (
     ACTIVE_PRINT_STATUSES,
+    format_duration,
     format_status,
     print_status_code,
     status_label,
@@ -135,12 +139,44 @@ async def state(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if message is None:
         return
+    printer = get_printer(context)
+    cached = printer.fresh_cached_status()
+    if cached is not None:
+        await message.reply_text(
+            format_status(cached.status, cached.observed_at)
+            + "\n\n"
+            + f"Estado actualizado hace {format_duration(cached.age_seconds)} "
+            + f"(vigencia: {STATUS_CACHE_TTL_SECONDS} s).",
+            parse_mode="HTML",
+        )
+        return
     try:
-        current = await get_printer(context).status()
-        await message.reply_text(format_status(current), parse_mode="HTML")
+        current = await printer.status()
+        await message.reply_text(
+            format_status(current, printer.last_status_at), parse_mode="HTML"
+        )
     except Exception:
         logger.exception("Could not read printer status")
-        await message.reply_text("No pude obtener el estado de la impresora.")
+        cached = printer.fresh_cached_status()
+        if cached is not None:
+            await message.reply_text(
+                format_status(cached.status, cached.observed_at)
+                + "\n\n⚠️ Sin conexión ahora. Mostrando el último estado recibido "
+                + f"hace {format_duration(cached.age_seconds)}.",
+                parse_mode="HTML",
+            )
+            return
+
+        last_seen = printer.last_status_at
+        age_seconds = printer.status_age_seconds
+        if last_seen is None or age_seconds is None:
+            await message.reply_text("No pude obtener el estado de la impresora.")
+            return
+        await message.reply_text(
+            "No pude obtener el estado de la impresora. "
+            f"Última respuesta: {last_seen:%d-%m-%Y %H:%M:%S %Z} "
+            f"(hace {format_duration(age_seconds)})."
+        )
 
 
 async def photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

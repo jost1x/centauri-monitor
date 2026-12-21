@@ -1,6 +1,7 @@
 """Regression coverage for polling, printer monitoring, and print transitions."""
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -208,6 +209,108 @@ def test_status_read_retries_with_exponential_backoff(monkeypatch) -> None:
     assert result == "ready"
     assert connect.await_count == 3
     assert [call.args[0] for call in sleep.await_args_list] == [1, 2]
+
+
+def test_status_cache_expires_after_ttl(monkeypatch) -> None:
+    now = 100.0
+    monkeypatch.setattr(printer_module.time, "monotonic", lambda: now)
+    printer = CentauriPrinter("printer.local")
+    printer._remember_status(make_status(PrintStatus.PRINTING))
+
+    assert printer.fresh_cached_status() is not None
+    now += printer_module.STATUS_CACHE_TTL_SECONDS
+    assert printer.fresh_cached_status() is not None
+    now += 0.1
+    assert printer.fresh_cached_status() is None
+    assert printer.status_age_seconds == pytest.approx(
+        printer_module.STATUS_CACHE_TTL_SECONDS + 0.1
+    )
+
+
+def test_state_handler_responds_from_fresh_cache(monkeypatch) -> None:
+    async def run() -> tuple[AsyncMock, AsyncMock]:
+        printer = CentauriPrinter("printer.local")
+        printer._remember_status(make_status(PrintStatus.PRINTING))
+        printer.status = AsyncMock(side_effect=ConnectionError("printer offline"))
+        message = SimpleNamespace(reply_text=AsyncMock())
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(id=42),
+            effective_message=message,
+        )
+        context = SimpleNamespace(
+            application=SimpleNamespace(bot_data={"printer": printer})
+        )
+        monkeypatch.setattr(handlers_module, "ALLOWED_CHAT_IDS", {42})
+
+        await handlers_module.state(update, context)
+        return printer.status, message.reply_text
+
+    status, reply_text = asyncio.run(run())
+    status.assert_not_awaited()
+    message = reply_text.await_args.args[0]
+    assert "Estado: <b>Imprimiendo</b>" in message
+    assert "Estado actualizado hace" in message
+    assert "vigencia: 60 s" in message
+
+
+def test_status_stream_populates_the_status_cache(monkeypatch) -> None:
+    status = make_status(PrintStatus.PRINTING)
+
+    class ConnectedPrinter:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def watch(self):
+            yield status
+            await asyncio.Event().wait()
+
+    async def run() -> CentauriPrinter:
+        printer = CentauriPrinter("printer.local")
+        monkeypatch.setattr(
+            printer,
+            "_connect_with_retries",
+            AsyncMock(return_value=ConnectedPrinter()),
+        )
+        stream = printer.watch_status()
+        assert await anext(stream) == status
+        await stream.aclose()
+        return printer
+
+    printer = asyncio.run(run())
+    cached = printer.fresh_cached_status()
+    assert cached is not None
+    assert cached.status == status
+
+
+def test_state_reports_last_contact_when_cached_status_expired(monkeypatch) -> None:
+    async def run() -> AsyncMock:
+        printer = SimpleNamespace(
+            status=AsyncMock(side_effect=ConnectionError("printer offline")),
+            fresh_cached_status=Mock(return_value=None),
+            last_status_at=datetime.now().astimezone(),
+            status_age_seconds=80.0,
+        )
+        message = SimpleNamespace(reply_text=AsyncMock())
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(id=42),
+            effective_message=message,
+        )
+        context = SimpleNamespace(
+            application=SimpleNamespace(bot_data={"printer": printer})
+        )
+        monkeypatch.setattr(handlers_module, "ALLOWED_CHAT_IDS", {42})
+        monkeypatch.setattr(printer_module, "PRINTER_RETRY_BASE_DELAY_SECONDS", 0)
+
+        await handlers_module.state(update, context)
+        return message.reply_text
+
+    reply_text = asyncio.run(run())
+    assert "No pude obtener el estado de la impresora." in reply_text.await_args.args[0]
+    assert "Última respuesta:" in reply_text.await_args.args[0]
+    assert "hace 1 min 20 s" in reply_text.await_args.args[0]
 
 
 def test_video_recording_retries_transient_camera_errors(monkeypatch, tmp_path) -> None:

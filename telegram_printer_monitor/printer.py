@@ -1,13 +1,17 @@
 """Client operations for the Centauri Carbon printer."""
 
 import asyncio
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import TypeVar
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import urlopen
+from zoneinfo import ZoneInfo
 
 from loguru import logger
 from pycentauri import Printer, Status, discover
@@ -23,8 +27,16 @@ VIDEO_ENCODING_TIMEOUT_GRACE_SECONDS = 20
 PRINTER_OPERATION_MAX_ATTEMPTS = 3
 PRINTER_RETRY_BASE_DELAY_SECONDS = 1
 PRINTER_RETRY_MAX_DELAY_SECONDS = 4
+STATUS_CACHE_TTL_SECONDS = 60
 
 ResultT = TypeVar("ResultT")
+
+
+@dataclass(frozen=True)
+class CachedPrinterStatus:
+    status: Status
+    observed_at: datetime
+    age_seconds: float
 
 
 class CentauriPrinter:
@@ -33,6 +45,39 @@ class CentauriPrinter:
     def __init__(self, host: str = settings.printer_host) -> None:
         self.host = host
         self.mainboard_id: str | None = None
+        self._last_status: Status | None = None
+        self._last_status_at: datetime | None = None
+        self._last_status_monotonic: float | None = None
+
+    @property
+    def last_status_at(self) -> datetime | None:
+        return self._last_status_at
+
+    @property
+    def status_age_seconds(self) -> float | None:
+        if self._last_status_monotonic is None:
+            return None
+        return max(0.0, time.monotonic() - self._last_status_monotonic)
+
+    def fresh_cached_status(self) -> CachedPrinterStatus | None:
+        age_seconds = self.status_age_seconds
+        if (
+            self._last_status is None
+            or self._last_status_at is None
+            or age_seconds is None
+            or age_seconds > STATUS_CACHE_TTL_SECONDS
+        ):
+            return None
+        return CachedPrinterStatus(
+            status=self._last_status,
+            observed_at=self._last_status_at,
+            age_seconds=age_seconds,
+        )
+
+    def _remember_status(self, status: Status) -> None:
+        self._last_status = status
+        self._last_status_at = datetime.now(ZoneInfo(settings.timezone))
+        self._last_status_monotonic = time.monotonic()
 
     async def _connect_once(self, *, enable_control: bool = False) -> Printer:
         if self.mainboard_id is None:
@@ -94,12 +139,15 @@ class CentauriPrinter:
             async with await self._connect_once() as printer:
                 return await printer.status()
 
-        return await self._retry_operation("status", read_status)
+        status = await self._retry_operation("status", read_status)
+        self._remember_status(status)
+        return status
 
     async def watch_status(self) -> AsyncIterator[Status]:
         """Yield printer status updates for the lifetime of the connection."""
         async with await self._connect_with_retries() as printer:
             async for status in printer.watch():
+                self._remember_status(status)
                 yield status
 
     async def snapshot(self) -> bytes:

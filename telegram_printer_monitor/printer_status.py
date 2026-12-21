@@ -72,7 +72,7 @@ def format_temperature(actual: float | None, target: float | None) -> str:
     return f"{actual:.1f} / {target:.0f} °C"
 
 
-def format_status(status: Status) -> str:
+def format_status(status: Status, observed_at: datetime | None = None) -> str:
     info = status.print_info
     if info is None:
         return "No hay información de impresión disponible."
@@ -82,11 +82,11 @@ def format_status(status: Status) -> str:
         if info.status is None
         else STATUS_NAMES.get(info.status, f"Estado {info.status}")
     )
-    checked_at = datetime.now(ZoneInfo(settings.timezone))
+    checked_at = observed_at or datetime.now(ZoneInfo(settings.timezone))
     lines = [
         "🖨️ <b>Elegoo Centauri Carbon</b>",
         f"Estado: <b>{state}</b>",
-        f"Consultado: {checked_at:%d-%m-%Y %H:%M:%S %Z}",
+        f"Última respuesta: {checked_at:%d-%m-%Y %H:%M:%S %Z}",
     ]
 
     if info.filename:

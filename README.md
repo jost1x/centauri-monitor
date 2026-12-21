@@ -8,7 +8,9 @@ y obtiene una captura de la cámara integrada.
 
 - `/estado`: estado, archivo, porcentaje, capas, tiempo transcurrido/restante
   estimado y temperaturas actuales/objetivo. Reintenta hasta 3 veces ante
-  fallos transitorios, con pausas de 1 y 2 segundos.
+  fallos transitorios, con pausas de 1 y 2 segundos. Responde desde el estado
+  recibido por el monitor mientras tenga menos de 60 segundos; después consulta
+  de nuevo la impresora y, si no responde, indica cuándo fue el último contacto.
 - `/foto`: captura actual de la cámara, con hasta 3 intentos ante fallos
   transitorios.
 - `/video [segundos]`: avisa al iniciar, graba y envía un clip MP4; también
