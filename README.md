@@ -38,12 +38,14 @@ y obtiene una captura de la cámara integrada.
 
 ## Desarrollo
 
-Instala las dependencias de desarrollo y ejecuta las pruebas:
+Usa Python 3.14.10 (fijado en `.python-version`). Instala las dependencias de
+desarrollo y ejecuta los chequeos:
 
 ```sh
 uv sync --group dev
 uv run pre-commit install
 uv run pre-commit run --all-files
+uv run pyright
 uv run pytest
 ```
 

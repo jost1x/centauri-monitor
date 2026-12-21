@@ -1,8 +1,10 @@
 """Telegram command and callback handlers."""
 
 import tempfile
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Literal, cast
 
 from loguru import logger
 from pycentauri.models import PrintStatus
@@ -26,21 +28,28 @@ from telegram_printer_monitor.printer_status import (
     print_status_code,
     status_label,
 )
+from telegram_printer_monitor.telegram_types import (
+    TelegramApplication,
+    TelegramContext,
+)
 
 ALLOWED_CHAT_IDS = set(settings.allowed_chat_ids)
 VIDEO_DURATION_ARGUMENT_COUNT = 1
+ControlName = Literal["pausar", "reanudar", "detener"]
+ControlOperation = Literal["pause", "resume", "stop"]
+UpdateHandler = Callable[[Update, ContextTypes.DEFAULT_TYPE], Coroutine[Any, Any, None]]
 
 
 @dataclass(frozen=True)
 class ControlCommand:
     allowed_statuses: frozenset[int]
-    operation: str | None
+    operation: ControlOperation | None
     success_message: str | None
     rejected_message: str
     needs_confirmation: bool = False
 
 
-CONTROL_COMMANDS = {
+CONTROL_COMMANDS: dict[ControlName, ControlCommand] = {
     "pausar": ControlCommand(
         allowed_statuses=frozenset({PrintStatus.PRINTING}),
         operation="pause",
@@ -76,21 +85,25 @@ def authorized(update: Update) -> bool:
 
 
 def get_printer(context: ContextTypes.DEFAULT_TYPE) -> CentauriPrinter:
-    return context.application.bot_data["printer"]
+    typed_context = cast(TelegramContext, context)
+    application = cast(TelegramApplication, cast(Any, typed_context).application)
+    return application.bot_data["printer"]
 
 
 async def deny(update: Update) -> None:
-    if update.effective_message:
-        await update.effective_message.reply_text(
-            "No tienes autorización para usar este bot."
-        )
+    message = update.effective_message
+    if message is not None:
+        await message.reply_text("No tienes autorización para usar este bot.")
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not authorized(update):
         await deny(update)
         return
-    await update.effective_message.reply_text(
+    message = update.effective_message
+    if message is None:
+        return
+    await message.reply_text(
         "Monitor de la Centauri Carbon listo.\n"
         "Usa los botones o los comandos: /estado, /foto, /video [segundos], "
         "/pausar, /reanudar, /detener",
@@ -110,51 +123,53 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def chat_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show the caller's numeric chat ID for initial allowlist setup."""
     chat = update.effective_chat
-    if chat is not None and update.effective_message is not None:
-        await update.effective_message.reply_text(f"Chat ID: {chat.id}")
+    message = update.effective_message
+    if chat is not None and message is not None:
+        await message.reply_text(f"Chat ID: {chat.id}")
 
 
 async def state(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not authorized(update):
         await deny(update)
         return
+    message = update.effective_message
+    if message is None:
+        return
     try:
         current = await get_printer(context).status()
-        await update.effective_message.reply_text(
-            format_status(current), parse_mode="HTML"
-        )
+        await message.reply_text(format_status(current), parse_mode="HTML")
     except Exception:
         logger.exception("Could not read printer status")
-        await update.effective_message.reply_text(
-            "No pude obtener el estado de la impresora."
-        )
+        await message.reply_text("No pude obtener el estado de la impresora.")
 
 
 async def photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not authorized(update):
         await deny(update)
         return
+    message = update.effective_message
+    if message is None:
+        return
     try:
         frame = await get_printer(context).snapshot()
-        await update.effective_message.reply_photo(
-            photo=frame, caption="Cámara de la impresora"
-        )
+        await message.reply_photo(photo=frame, caption="Cámara de la impresora")
     except Exception:
         logger.exception("Could not get printer snapshot")
-        await update.effective_message.reply_text(
-            "No pude obtener una captura de la cámara."
-        )
+        await message.reply_text("No pude obtener una captura de la cámara.")
 
 
 async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not authorized(update):
         await deny(update)
         return
+    message = update.effective_message
+    if message is None:
+        return
 
     duration = settings.video_duration_seconds
     if context.args:
         if len(context.args) != VIDEO_DURATION_ARGUMENT_COUNT:
-            await update.effective_message.reply_text(
+            await message.reply_text(
                 "Uso: /video [segundos], entre "
                 f"{MIN_VIDEO_DURATION_SECONDS} y {MAX_VIDEO_DURATION_SECONDS}."
             )
@@ -162,13 +177,13 @@ async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         try:
             duration = int(context.args[0])
         except ValueError:
-            await update.effective_message.reply_text(
+            await message.reply_text(
                 "Uso: /video [segundos], entre "
                 f"{MIN_VIDEO_DURATION_SECONDS} y {MAX_VIDEO_DURATION_SECONDS}."
             )
             return
         if not MIN_VIDEO_DURATION_SECONDS <= duration <= MAX_VIDEO_DURATION_SECONDS:
-            await update.effective_message.reply_text(
+            await message.reply_text(
                 "La duración debe estar entre "
                 f"{MIN_VIDEO_DURATION_SECONDS} y {MAX_VIDEO_DURATION_SECONDS} segundos."
             )
@@ -178,26 +193,24 @@ async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     video_path = Path(temporary_file.name)
     temporary_file.close()
     try:
-        await update.effective_message.reply_text(
+        await message.reply_text(
             f"🎥 Inicié la grabación de {duration} segundos. "
             "Te enviaré el video cuando termine."
         )
         await get_printer(context).record_video(video_path, duration)
         with video_path.open("rb") as clip:
-            await update.effective_message.reply_video(
+            await message.reply_video(
                 video=clip,
                 caption=f"Cámara de la impresora ({duration} s)",
             )
     except FileNotFoundError:
         logger.exception("FFmpeg executable was not found")
-        await update.effective_message.reply_text(
+        await message.reply_text(
             "No encuentro FFmpeg en el servidor. Instálalo y vuelve a intentarlo."
         )
     except Exception:
         logger.exception("Could not record printer video")
-        await update.effective_message.reply_text(
-            "No pude grabar el video de la cámara."
-        )
+        await message.reply_text("No pude grabar el video de la cámara.")
     finally:
         video_path.unlink(missing_ok=True)
 
@@ -205,10 +218,13 @@ async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def control(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
-    command_name: str,
+    command_name: ControlName,
 ) -> None:
     if not authorized(update):
         await deny(update)
+        return
+    message = update.effective_message
+    if message is None:
         return
     command = CONTROL_COMMANDS[command_name]
     printer = get_printer(context)
@@ -219,13 +235,13 @@ async def control(
         logger.exception(
             "Could not read printer status before control: {}", command_name
         )
-        await update.effective_message.reply_text(
+        await message.reply_text(
             "No pude consultar el estado de la impresora; no ejecuté la acción."
         )
         return
 
     if status_code not in command.allowed_statuses:
-        await update.effective_message.reply_text(
+        await message.reply_text(
             command.rejected_message.format(status=status_label(status_code))
         )
         return
@@ -241,21 +257,28 @@ async def control(
                 ]
             ]
         )
-        await update.effective_message.reply_text(
+        await message.reply_text(
             "¿Confirmas que quieres detener la impresión?", reply_markup=keyboard
         )
         return
 
     try:
-        assert command.operation is not None
-        await getattr(printer, command.operation)()
-        await update.effective_message.reply_text(command.success_message)
+        if command.operation is None or command.success_message is None:
+            raise RuntimeError("control command is missing its operation")
+        match command.operation:
+            case "pause":
+                await printer.pause()
+            case "resume":
+                await printer.resume()
+            case "stop":
+                await printer.stop()
+        await message.reply_text(command.success_message)
     except Exception:
         logger.exception("Printer control failed: {}", command_name)
-        await update.effective_message.reply_text("No pude ejecutar esa acción.")
+        await message.reply_text("No pude ejecutar esa acción.")
 
 
-def control_handler(command_name: str):
+def control_handler(command_name: ControlName) -> UpdateHandler:
     async def handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await control(update, context, command_name)
 
@@ -266,7 +289,7 @@ async def stop_confirmation(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     query = update.callback_query
     if query is None:
         return
-    if query.message is None or query.message.chat_id not in ALLOWED_CHAT_IDS:
+    if query.message is None or query.message.chat.id not in ALLOWED_CHAT_IDS:
         await query.answer("No autorizado", show_alert=True)
         return
     await query.answer()

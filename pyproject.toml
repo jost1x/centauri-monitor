@@ -3,7 +3,7 @@ name = "telegram-printer-monitor"
 version = "0.1.0"
 description = "Telegram monitoring bot for an Elegoo Centauri Carbon printer"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.14.10"
 dependencies = [
     "dynaconf>=3.2,<4",
     "loguru>=0.7,<1",
@@ -15,7 +15,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "pre-commit>=4.6.2,<4.7",
+    "pre-commit>=4.7,<5",
+    "pyright>=1.1.414,<2",
     "pytest>=8,<9",
     "ruff>=0.17.8",
 ]
@@ -25,10 +26,18 @@ package = false
 
 [tool.ruff]
 line-length = 88
-target-version = "py310"
+target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
+
+[tool.pyright]
+pythonVersion = "3.14"
+typeCheckingMode = "strict"
+include = ["telegram_printer_monitor"]
+reportMissingTypeStubs = false
+venvPath = "."
+venv = ".venv"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

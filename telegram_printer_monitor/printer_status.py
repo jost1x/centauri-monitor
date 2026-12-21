@@ -77,7 +77,11 @@ def format_status(status: Status) -> str:
     if info is None:
         return "No hay información de impresión disponible."
 
-    state = STATUS_NAMES.get(info.status, f"Estado {info.status}")
+    state = (
+        f"Estado {info.status}"
+        if info.status is None
+        else STATUS_NAMES.get(info.status, f"Estado {info.status}")
+    )
     checked_at = datetime.now(ZoneInfo(settings.timezone))
     lines = [
         "🖨️ <b>Elegoo Centauri Carbon</b>",
@@ -91,9 +95,14 @@ def format_status(status: Status) -> str:
         lines.append(f"Progreso: {info.progress:.1f}%")
     if info.total_layer:
         lines.append(f"Capa: {info.current_layer} / {info.total_layer}")
-    if info.current_ticks > 0:
+    if info.current_ticks is not None and info.current_ticks > 0:
         lines.append(f"Transcurrido: {format_duration(info.current_ticks)}")
-    if info.total_ticks > 0 and info.status in REMAINING_TIME_STATUSES:
+    if (
+        info.total_ticks is not None
+        and info.current_ticks is not None
+        and info.total_ticks > 0
+        and info.status in REMAINING_TIME_STATUSES
+    ):
         remaining = max(0, info.total_ticks - info.current_ticks)
         lines.append(f"Restante estimado: {format_duration(remaining)}")
 

@@ -5,11 +5,11 @@ from dataclasses import dataclass
 
 from loguru import logger
 from pycentauri.models import PrintStatus
-from telegram.ext import Application
 
 from telegram_printer_monitor.config import settings
 from telegram_printer_monitor.printer import CentauriPrinter
 from telegram_printer_monitor.printer_status import ACTIVE_PRINT_STATUSES
+from telegram_printer_monitor.telegram_types import TelegramApplication
 
 MONITOR_RETRY_BASE_DELAY_SECONDS = 5
 MONITOR_RETRY_MAX_DELAY_SECONDS = 60
@@ -46,7 +46,7 @@ class ConnectionAlertCooldown:
 
 
 async def notify_print_started(
-    application: Application,
+    application: TelegramApplication,
     printer: CentauriPrinter,
     filename: str | None,
     task_id: str | None,
@@ -72,7 +72,7 @@ async def notify_print_started(
             logger.exception("Could not send print preview to chat {}", chat_id)
 
 
-async def notify_chats(application: Application, message: str) -> None:
+async def notify_chats(application: TelegramApplication, message: str) -> None:
     for chat_id in settings.allowed_chat_ids:
         try:
             await application.bot.send_message(chat_id, message)
@@ -80,7 +80,7 @@ async def notify_chats(application: Application, message: str) -> None:
             logger.exception("Could not send notification to chat {}", chat_id)
 
 
-async def monitor_prints(application: Application) -> None:
+async def monitor_prints(application: TelegramApplication) -> None:
     """Notify authorized chats when an observed print starts, completes, or fails."""
     printer: CentauriPrinter = application.bot_data["printer"]
     active_print = False
@@ -175,13 +175,13 @@ async def monitor_prints(application: Application) -> None:
             retry_delay = next_retry_delay(retry_delay)
 
 
-async def start_monitor(application: Application) -> None:
+async def start_monitor(application: TelegramApplication) -> None:
     application.bot_data["monitor_task"] = asyncio.create_task(
         monitor_prints(application), name="printer-status-monitor"
     )
 
 
-async def stop_monitor(application: Application) -> None:
+async def stop_monitor(application: TelegramApplication) -> None:
     task = application.bot_data.get("monitor_task")
     if task is not None:
         task.cancel()

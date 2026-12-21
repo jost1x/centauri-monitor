@@ -1,6 +1,7 @@
 """Load and validate application settings."""
 
 import sys
+from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dynaconf import Dynaconf
@@ -11,7 +12,7 @@ DEFAULT_VIDEO_DURATION_SECONDS = 8
 MIN_VIDEO_DURATION_SECONDS = 3
 MAX_VIDEO_DURATION_SECONDS = 30
 
-dynaconf = Dynaconf(envvar_prefix=False, load_dotenv=True)
+dynaconf = cast(Any, Dynaconf(envvar_prefix=False, load_dotenv=True))
 
 
 class AppSettings(BaseModel):
@@ -27,9 +28,9 @@ class AppSettings(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def parse_chat_ids(cls, values):
+    def parse_chat_ids(cls, values: Any) -> Any:
         if isinstance(values, dict):
-            values = values.copy()
+            values = cast(dict[str, object], values.copy())
             chat_ids = values.get("allowed_chat_ids")
             if isinstance(chat_ids, str):
                 values["allowed_chat_ids"] = [
@@ -41,7 +42,7 @@ class AppSettings(BaseModel):
 
     @field_validator("telegram_bot_token", "printer_host")
     @classmethod
-    def require_nonempty(cls, value):
+    def require_nonempty(cls, value: Any) -> Any:
         if isinstance(value, SecretStr):
             if not value.get_secret_value().strip():
                 raise ValueError("must not be empty")

@@ -1,5 +1,7 @@
 """Build and run the Telegram bot application."""
 
+from typing import cast
+
 from loguru import logger
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler
 
@@ -16,16 +18,17 @@ from telegram_printer_monitor.handlers import (
 )
 from telegram_printer_monitor.monitor import start_monitor, stop_monitor
 from telegram_printer_monitor.printer import CentauriPrinter
+from telegram_printer_monitor.telegram_types import TelegramApplication
 
 TELEGRAM_BOOTSTRAP_RETRIES = 5
 
 
-def build_application() -> Application:
+def build_application() -> TelegramApplication:
     application = (
         Application.builder()
         .token(settings.telegram_bot_token.get_secret_value())
-        .post_init(start_monitor)
-        .post_stop(stop_monitor)
+        .post_init(start_monitor)  # pyright: ignore[reportUnknownMemberType]
+        .post_stop(stop_monitor)  # pyright: ignore[reportUnknownMemberType]
         .build()
     )
     application.bot_data["printer"] = CentauriPrinter()
@@ -39,7 +42,7 @@ def build_application() -> Application:
         application.add_handler(CommandHandler(command, control_handler(command)))
     application.add_handler(CallbackQueryHandler(stop_confirmation, pattern=r"^stop:"))
     application.add_error_handler(on_error)
-    return application
+    return cast(TelegramApplication, application)
 
 
 def run() -> None:

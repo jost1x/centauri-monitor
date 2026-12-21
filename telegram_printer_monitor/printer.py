@@ -10,7 +10,7 @@ from urllib.parse import quote
 from urllib.request import urlopen
 
 from loguru import logger
-from pycentauri import Printer, discover
+from pycentauri import Printer, Status, discover
 
 from telegram_printer_monitor.config import settings
 
@@ -89,21 +89,21 @@ class CentauriPrinter:
 
         return await self._retry_operation("connect", connect)
 
-    async def status(self):
-        async def read_status():
+    async def status(self) -> Status:
+        async def read_status() -> Status:
             async with await self._connect_once() as printer:
                 return await printer.status()
 
         return await self._retry_operation("status", read_status)
 
-    async def watch_status(self) -> AsyncIterator:
+    async def watch_status(self) -> AsyncIterator[Status]:
         """Yield printer status updates for the lifetime of the connection."""
         async with await self._connect_with_retries() as printer:
             async for status in printer.watch():
                 yield status
 
-    async def snapshot(self):
-        async def capture_snapshot():
+    async def snapshot(self) -> bytes:
+        async def capture_snapshot() -> bytes:
             async with await self._connect_once() as printer:
                 return await printer.snapshot()
 
@@ -127,7 +127,7 @@ class CentauriPrinter:
                     ):
                         return None
                     return response.read()
-            except (HTTPError, URLError, TimeoutError, OSError):
+            except HTTPError, URLError, TimeoutError, OSError:
                 return None
 
         for attempt in range(THUMBNAIL_MAX_ATTEMPTS):
