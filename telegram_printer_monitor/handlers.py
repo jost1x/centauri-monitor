@@ -55,8 +55,7 @@ CONTROL_COMMANDS = {
         operation="resume",
         success_message="Impresión reanudada.",
         rejected_message=(
-            "Solo puedo reanudar una impresión pausada "
-            "(estado actual: {status})."
+            "Solo puedo reanudar una impresión pausada (estado actual: {status})."
         ),
     ),
     "detener": ControlCommand(
@@ -64,8 +63,7 @@ CONTROL_COMMANDS = {
         operation="stop",
         success_message="Se solicitó detener la impresión.",
         rejected_message=(
-            "No hay una impresión activa para detener "
-            "(estado actual: {status})."
+            "No hay una impresión activa para detener (estado actual: {status})."
         ),
         needs_confirmation=True,
     ),
@@ -184,9 +182,7 @@ async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"🎥 Inicié la grabación de {duration} segundos. "
             "Te enviaré el video cuando termine."
         )
-        await get_printer(context).record_video(
-            video_path, duration
-        )
+        await get_printer(context).record_video(video_path, duration)
         with video_path.open("rb") as clip:
             await update.effective_message.reply_video(
                 video=clip,
@@ -236,10 +232,14 @@ async def control(
 
     if command.needs_confirmation:
         keyboard = InlineKeyboardMarkup(
-            [[
-                InlineKeyboardButton("Sí, detener impresión", callback_data="stop:yes"),
-                InlineKeyboardButton("Cancelar", callback_data="stop:no"),
-            ]]
+            [
+                [
+                    InlineKeyboardButton(
+                        "Sí, detener impresión", callback_data="stop:yes"
+                    ),
+                    InlineKeyboardButton("Cancelar", callback_data="stop:no"),
+                ]
+            ]
         )
         await update.effective_message.reply_text(
             "¿Confirmas que quieres detener la impresión?", reply_markup=keyboard
@@ -262,9 +262,7 @@ def control_handler(command_name: str):
     return handler
 
 
-async def stop_confirmation(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
+async def stop_confirmation(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if query is None:
         return

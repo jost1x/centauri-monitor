@@ -42,6 +42,8 @@ Instala las dependencias de desarrollo y ejecuta las pruebas:
 
 ```sh
 uv sync --group dev
+uv run pre-commit install
+uv run pre-commit run --all-files
 uv run pytest
 ```
 

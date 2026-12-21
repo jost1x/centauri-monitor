@@ -213,9 +213,7 @@ def test_status_read_retries_with_exponential_backoff(monkeypatch) -> None:
 def test_video_recording_retries_transient_camera_errors(monkeypatch, tmp_path) -> None:
     async def run() -> tuple[AsyncMock, AsyncMock]:
         printer = CentauriPrinter("printer.local")
-        record_once = AsyncMock(
-            side_effect=[ConnectionError("camera not ready"), None]
-        )
+        record_once = AsyncMock(side_effect=[ConnectionError("camera not ready"), None])
         sleep = AsyncMock()
         monkeypatch.setattr(printer, "_record_video_once", record_once)
         monkeypatch.setattr(printer_module.asyncio, "sleep", sleep)

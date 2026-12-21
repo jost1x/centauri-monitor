@@ -98,8 +98,7 @@ def format_status(status: Status) -> str:
         lines.append(f"Restante estimado: {format_duration(remaining)}")
 
     lines.append(
-        "Boquilla: "
-        + format_temperature(status.temp_nozzle, status.temp_nozzle_target)
+        "Boquilla: " + format_temperature(status.temp_nozzle, status.temp_nozzle_target)
     )
     lines.append("Cama: " + format_temperature(status.temp_bed, status.temp_bed_target))
     if status.temp_chamber is not None:

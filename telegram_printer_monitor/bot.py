@@ -21,9 +21,13 @@ TELEGRAM_BOOTSTRAP_RETRIES = 5
 
 
 def build_application() -> Application:
-    application = Application.builder().token(
-        settings.telegram_bot_token.get_secret_value()
-    ).post_init(start_monitor).post_stop(stop_monitor).build()
+    application = (
+        Application.builder()
+        .token(settings.telegram_bot_token.get_secret_value())
+        .post_init(start_monitor)
+        .post_stop(stop_monitor)
+        .build()
+    )
     application.bot_data["printer"] = CentauriPrinter()
 
     application.add_handler(CommandHandler("id", chat_id))
@@ -33,9 +37,7 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("video", video))
     for command in ("pausar", "reanudar", "detener"):
         application.add_handler(CommandHandler(command, control_handler(command)))
-    application.add_handler(
-        CallbackQueryHandler(stop_confirmation, pattern=r"^stop:")
-    )
+    application.add_handler(CallbackQueryHandler(stop_confirmation, pattern=r"^stop:"))
     application.add_error_handler(on_error)
     return application
 
