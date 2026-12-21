@@ -173,6 +173,57 @@ def test_monitor_retry_backoff_doubles_and_caps() -> None:
     assert schedule == [5, 10, 20, 40, 60, 60]
 
 
+def test_paused_monitor_refreshes_stale_status_every_three_minutes(monkeypatch) -> None:
+    async def run() -> tuple[list[int], asyncio.Event]:
+        refreshed_attempts: list[int] = []
+        refreshed_twice = asyncio.Event()
+        resumed = asyncio.Event()
+        pause_event = asyncio.Event()
+        pause_event.set()
+
+        class PausedPrinter:
+            def cached_status(self):
+                return SimpleNamespace(
+                    age_seconds=monitor_module.STATUS_CACHE_TTL_SECONDS + 1
+                )
+
+            async def status(self, *, max_attempts: int):
+                refreshed_attempts.append(max_attempts)
+                if len(refreshed_attempts) >= 2:
+                    refreshed_twice.set()
+                return make_status(PrintStatus.IDLE)
+
+            async def watch_status(self):
+                resumed.set()
+                await asyncio.Event().wait()
+                yield make_status(PrintStatus.IDLE)
+
+        printer = PausedPrinter()
+        loop = asyncio.get_running_loop()
+        app = make_application(printer)
+        app.bot_data.update(
+            {
+                "monitor_pause_event": pause_event,
+                "monitor_pause_changed": asyncio.Event(),
+                "monitor_pause_active": asyncio.Event(),
+                "monitor_paused_until": loop.time() + 0.04,
+            }
+        )
+        assert monitor_module.PAUSED_STATUS_REFRESH_SECONDS == 3 * 60
+        monkeypatch.setattr(monitor_module, "PAUSED_STATUS_REFRESH_SECONDS", 0.01)
+        task = asyncio.create_task(monitor_prints(app))
+        await refreshed_twice.wait()
+        await resumed.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return refreshed_attempts, resumed
+
+    attempts, resumed = asyncio.run(run())
+    assert attempts[:2] == [1, 1]
+    assert resumed.is_set()
+
+
 def test_thumbnail_fetch_retries_until_preview_is_available(monkeypatch) -> None:
     async def run() -> bytes | None:
         printer = CentauriPrinter("printer.local")

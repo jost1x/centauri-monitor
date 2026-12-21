@@ -13,7 +13,9 @@ y obtiene una captura de la cámara integrada.
   de nuevo la impresora y, si no responde, indica cuándo fue el último contacto.
   El monitor solicita actualizaciones SDCP cada 10 segundos.
   Durante una pausa del monitor muestra el último estado guardado y su edad sin
-  abrir SDCP; usa `/estado ahora` para forzar una consulta puntual.
+  abrir SDCP. Al vencer el TTL, el monitor consulta una vez y luego refresca
+  cada 3 minutos mientras siga pausado; usa `/estado ahora` para forzar una
+  consulta puntual.
 - `/foto`: captura actual de la cámara, con hasta 3 intentos ante fallos
   transitorios. Las operaciones de foto y video se serializan para no abrir
   varias conexiones de cámara a la vez.

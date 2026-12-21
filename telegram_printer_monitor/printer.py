@@ -171,12 +171,16 @@ class CentauriPrinter:
 
         return await self._retry_operation("connect", connect)
 
-    async def status(self) -> Status:
+    async def status(
+        self, *, max_attempts: int = PRINTER_OPERATION_MAX_ATTEMPTS
+    ) -> Status:
         async def read_status() -> Status:
             async with await self._connect_once() as printer:
                 return await printer.status()
 
-        status = await self._retry_operation("status", read_status)
+        status = await self._retry_operation(
+            "status", read_status, max_attempts=max_attempts
+        )
         self._remember_status(status)
         return status
 

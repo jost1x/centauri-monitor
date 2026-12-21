@@ -10,7 +10,10 @@ from pycentauri import Status
 from pycentauri.models import PrintStatus
 
 from telegram_printer_monitor.config import settings
-from telegram_printer_monitor.printer import CentauriPrinter
+from telegram_printer_monitor.printer import (
+    STATUS_CACHE_TTL_SECONDS,
+    CentauriPrinter,
+)
 from telegram_printer_monitor.printer_status import ACTIVE_PRINT_STATUSES
 from telegram_printer_monitor.telegram_types import TelegramApplication
 
@@ -18,6 +21,7 @@ MONITOR_RETRY_BASE_DELAY_SECONDS = 5
 MONITOR_RETRY_MAX_DELAY_SECONDS = 60
 CONNECTION_FAILURES_BEFORE_ALERT = 3
 CONNECTION_ALERT_COOLDOWN_SECONDS = 10 * 60
+PAUSED_STATUS_REFRESH_SECONDS = 3 * 60
 
 
 def next_retry_delay(current_delay: float) -> float:
@@ -143,23 +147,56 @@ async def monitor_prints(application: TelegramApplication) -> None:
     consecutive_connection_failures = 0
     retry_delay = MONITOR_RETRY_BASE_DELAY_SECONDS
     connection_alerts = ConnectionAlertCooldown(CONNECTION_ALERT_COOLDOWN_SECONDS)
+    paused_status_refresh_at: float | None = None
 
     while True:
         if pause_event.is_set():
+            loop = asyncio.get_running_loop()
+            now = loop.time()
             pause_until = application.bot_data.get("monitor_paused_until", 0.0)
-            remaining = pause_until - asyncio.get_running_loop().time()
-            if remaining > 0:
-                pause_active.set()
+            remaining = pause_until - now
+            if paused_status_refresh_at is None:
+                cached = printer.cached_status()
+                age_seconds = (
+                    cached.age_seconds
+                    if cached is not None
+                    else STATUS_CACHE_TTL_SECONDS
+                )
+                paused_status_refresh_at = now + max(
+                    0.0, STATUS_CACHE_TTL_SECONDS - age_seconds
+                )
+
+            if remaining <= 0:
+                pause_event.clear()
+                pause_active.clear()
                 pause_changed.clear()
-                try:
-                    await asyncio.wait_for(pause_changed.wait(), timeout=remaining)
-                except TimeoutError:
-                    pass
+                paused_status_refresh_at = None
+                logger.info("Resuming SDCP monitoring after temporary pause")
                 continue
-            pause_event.clear()
-            pause_active.clear()
+
+            refresh_in = paused_status_refresh_at - now
+            if refresh_in <= 0:
+                try:
+                    await printer.status(max_attempts=1)
+                    logger.debug("Refreshed printer status while monitor is paused")
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.warning(
+                        "Could not refresh printer status during monitor pause"
+                    )
+                paused_status_refresh_at = loop.time() + PAUSED_STATUS_REFRESH_SECONDS
+                continue
+
+            pause_active.set()
             pause_changed.clear()
-            logger.info("Resuming SDCP monitoring after temporary pause")
+            try:
+                await asyncio.wait_for(
+                    pause_changed.wait(), timeout=min(remaining, refresh_in)
+                )
+            except TimeoutError:
+                pass
+            continue
         try:
             async for status in watch_until_paused(printer, pause_event):
                 if disconnected:
