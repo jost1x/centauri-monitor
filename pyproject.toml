@@ -1,0 +1,24 @@
+[project]
+name = "telegram-printer-monitor"
+version = "0.1.0"
+description = "Telegram monitoring bot for an Elegoo Centauri Carbon printer"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "dynaconf>=3.2,<4",
+    "loguru>=0.7,<1",
+    "pydantic>=2.7,<3",
+    "pycentauri>=0.6",
+    "python-telegram-bot>=22,<23",
+    "tzdata>=2024.1",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
