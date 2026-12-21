@@ -24,10 +24,13 @@ THUMBNAIL_MAX_ATTEMPTS = 3
 THUMBNAIL_RETRY_DELAY_SECONDS = 2
 CAMERA_STREAM_PORT = 3031
 VIDEO_ENCODING_TIMEOUT_GRACE_SECONDS = 20
+VIDEO_MAX_ATTEMPTS = 2
+VIDEO_RETRY_DELAY_SECONDS = 10
 PRINTER_OPERATION_MAX_ATTEMPTS = 3
 PRINTER_RETRY_BASE_DELAY_SECONDS = 1
 PRINTER_RETRY_MAX_DELAY_SECONDS = 4
 STATUS_CACHE_TTL_SECONDS = 60
+MONITOR_PUSH_PERIOD_MS = 10_000
 
 ResultT = TypeVar("ResultT")
 
@@ -48,6 +51,7 @@ class CentauriPrinter:
         self._last_status: Status | None = None
         self._last_status_at: datetime | None = None
         self._last_status_monotonic: float | None = None
+        self._camera_lock = asyncio.Lock()
 
     @property
     def last_status_at(self) -> datetime | None:
@@ -59,13 +63,16 @@ class CentauriPrinter:
             return None
         return max(0.0, time.monotonic() - self._last_status_monotonic)
 
-    def fresh_cached_status(self) -> CachedPrinterStatus | None:
+    @property
+    def camera_busy(self) -> bool:
+        return self._camera_lock.locked()
+
+    def cached_status(self) -> CachedPrinterStatus | None:
         age_seconds = self.status_age_seconds
         if (
             self._last_status is None
             or self._last_status_at is None
             or age_seconds is None
-            or age_seconds > STATUS_CACHE_TTL_SECONDS
         ):
             return None
         return CachedPrinterStatus(
@@ -74,12 +81,23 @@ class CentauriPrinter:
             age_seconds=age_seconds,
         )
 
+    def fresh_cached_status(self) -> CachedPrinterStatus | None:
+        cached = self.cached_status()
+        if cached is None or cached.age_seconds > STATUS_CACHE_TTL_SECONDS:
+            return None
+        return cached
+
     def _remember_status(self, status: Status) -> None:
         self._last_status = status
         self._last_status_at = datetime.now(ZoneInfo(settings.timezone))
         self._last_status_monotonic = time.monotonic()
 
-    async def _connect_once(self, *, enable_control: bool = False) -> Printer:
+    async def _connect_once(
+        self,
+        *,
+        enable_control: bool = False,
+        push_period_ms: int | None = None,
+    ) -> Printer:
         if self.mainboard_id is None:
             discovered = await discover(
                 timeout=DISCOVERY_TIMEOUT_SECONDS,
@@ -93,44 +111,63 @@ class CentauriPrinter:
                 ),
                 None,
             )
+        if push_period_ms is None:
+            return await Printer.connect(
+                self.host,
+                enable_control=enable_control,
+                mainboard_id=self.mainboard_id,
+            )
         return await Printer.connect(
             self.host,
             enable_control=enable_control,
             mainboard_id=self.mainboard_id,
+            push_period_ms=push_period_ms,
         )
 
     async def _retry_operation(
         self,
         operation_name: str,
         operation: Callable[[], Awaitable[ResultT]],
+        *,
+        max_attempts: int = PRINTER_OPERATION_MAX_ATTEMPTS,
+        retry_base_delay_seconds: int = PRINTER_RETRY_BASE_DELAY_SECONDS,
+        retry_max_delay_seconds: int = PRINTER_RETRY_MAX_DELAY_SECONDS,
     ) -> ResultT:
-        retry_delay = PRINTER_RETRY_BASE_DELAY_SECONDS
-        for attempt in range(1, PRINTER_OPERATION_MAX_ATTEMPTS + 1):
+        retry_delay = retry_base_delay_seconds
+        for attempt in range(1, max_attempts + 1):
             try:
                 return await operation()
             except asyncio.CancelledError:
                 raise
             except Exception:
-                if attempt == PRINTER_OPERATION_MAX_ATTEMPTS:
+                if attempt == max_attempts:
                     raise
                 logger.warning(
                     "Printer {} attempt {}/{} failed; retrying in {} seconds",
                     operation_name,
                     attempt,
-                    PRINTER_OPERATION_MAX_ATTEMPTS,
+                    max_attempts,
                     retry_delay,
                 )
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(
                     retry_delay * 2,
-                    PRINTER_RETRY_MAX_DELAY_SECONDS,
+                    retry_max_delay_seconds,
                 )
 
         raise RuntimeError("printer retry loop exited without a result")
 
-    async def _connect_with_retries(self, *, enable_control: bool = False) -> Printer:
+    async def _connect_with_retries(
+        self,
+        *,
+        enable_control: bool = False,
+        push_period_ms: int | None = None,
+    ) -> Printer:
         async def connect() -> Printer:
-            return await self._connect_once(enable_control=enable_control)
+            return await self._connect_once(
+                enable_control=enable_control,
+                push_period_ms=push_period_ms,
+            )
 
         return await self._retry_operation("connect", connect)
 
@@ -145,7 +182,9 @@ class CentauriPrinter:
 
     async def watch_status(self) -> AsyncGenerator[Status]:
         """Yield printer status updates for the lifetime of the connection."""
-        async with await self._connect_with_retries() as printer:
+        async with await self._connect_with_retries(
+            push_period_ms=MONITOR_PUSH_PERIOD_MS
+        ) as printer:
             async for status in printer.watch():
                 self._remember_status(status)
                 yield status
@@ -155,7 +194,8 @@ class CentauriPrinter:
             async with await self._connect_once() as printer:
                 return await printer.snapshot()
 
-        return await self._retry_operation("camera snapshot", capture_snapshot)
+        async with self._camera_lock:
+            return await self._retry_operation("camera snapshot", capture_snapshot)
 
     async def print_thumbnail(self, task_id: str) -> bytes | None:
         """Fetch the printer's rendered preview for a print task, when available."""
@@ -192,7 +232,14 @@ class CentauriPrinter:
         async def capture_video() -> None:
             await self._record_video_once(output_path, duration_seconds)
 
-        await self._retry_operation("camera video", capture_video)
+        async with self._camera_lock:
+            await self._retry_operation(
+                "camera video",
+                capture_video,
+                max_attempts=VIDEO_MAX_ATTEMPTS,
+                retry_base_delay_seconds=VIDEO_RETRY_DELAY_SECONDS,
+                retry_max_delay_seconds=VIDEO_RETRY_DELAY_SECONDS,
+            )
 
     async def _record_video_once(
         self, output_path: Path, duration_seconds: int

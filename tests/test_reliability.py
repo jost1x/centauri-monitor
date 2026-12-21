@@ -1,6 +1,7 @@
 """Regression coverage for polling, printer monitoring, and print transitions."""
 
 import asyncio
+import time
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -115,9 +116,12 @@ def test_monitor_notifies_once_for_disconnect_and_recovery(monkeypatch) -> None:
         printer = ReconnectingPrinter()
         app = make_application(printer)
         sent_with_attempts: list[tuple[int, str]] = []
+        recovery_notified = asyncio.Event()
 
         async def record_message(chat_id: int, message: str) -> None:
             sent_with_attempts.append((printer.calls, message))
+            if message == "✅ Se recuperó la conexión con la impresora.":
+                recovery_notified.set()
 
         app.bot.send_message = AsyncMock(side_effect=record_message)
         monkeypatch.setattr(
@@ -128,7 +132,7 @@ def test_monitor_notifies_once_for_disconnect_and_recovery(monkeypatch) -> None:
         monkeypatch.setattr(monitor_module, "MONITOR_RETRY_BASE_DELAY_SECONDS", 0)
         task = asyncio.create_task(monitor_prints(app))
         await printer.recovered.wait()
-        await asyncio.sleep(0)
+        await recovery_notified.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -253,6 +257,60 @@ def test_state_handler_responds_from_fresh_cache(monkeypatch) -> None:
     assert "vigencia: 60 s" in message
 
 
+def test_state_during_pause_uses_stale_cache_without_connecting(monkeypatch) -> None:
+    async def run() -> tuple[AsyncMock, AsyncMock]:
+        printer = CentauriPrinter("printer.local")
+        printer._remember_status(make_status(PrintStatus.PRINTING))
+        printer._last_status_monotonic = time.monotonic() - 90
+        printer.status = AsyncMock(side_effect=AssertionError("unexpected SDCP call"))
+        message = SimpleNamespace(reply_text=AsyncMock())
+        pause_event = asyncio.Event()
+        pause_event.set()
+        app = SimpleNamespace(
+            bot_data={"printer": printer, "monitor_pause_event": pause_event}
+        )
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(id=42), effective_message=message
+        )
+        context = SimpleNamespace(application=app, args=[])
+        monkeypatch.setattr(handlers_module, "ALLOWED_CHAT_IDS", {42})
+
+        await handlers_module.state(update, context)
+        return printer.status, message.reply_text
+
+    status, reply_text = asyncio.run(run())
+    status.assert_not_awaited()
+    response = reply_text.await_args.args[0]
+    assert "Monitor SDCP pausado" in response
+    assert "hace 1 min 30 s" in response
+    assert "/estado ahora" in response
+
+
+def test_state_now_forces_one_shot_read_while_monitor_is_paused(monkeypatch) -> None:
+    async def run() -> tuple[AsyncMock, AsyncMock]:
+        printer = CentauriPrinter("printer.local")
+        current = make_status(PrintStatus.PRINTING)
+        printer.status = AsyncMock(return_value=current)
+        message = SimpleNamespace(reply_text=AsyncMock())
+        pause_event = asyncio.Event()
+        pause_event.set()
+        app = SimpleNamespace(
+            bot_data={"printer": printer, "monitor_pause_event": pause_event}
+        )
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(id=42), effective_message=message
+        )
+        context = SimpleNamespace(application=app, args=["ahora"])
+        monkeypatch.setattr(handlers_module, "ALLOWED_CHAT_IDS", {42})
+
+        await handlers_module.state(update, context)
+        return printer.status, message.reply_text
+
+    status, reply_text = asyncio.run(run())
+    status.assert_awaited_once_with()
+    assert "Estado: <b>Imprimiendo</b>" in reply_text.await_args.args[0]
+
+
 def test_status_stream_populates_the_status_cache(monkeypatch) -> None:
     status = make_status(PrintStatus.PRINTING)
 
@@ -277,6 +335,9 @@ def test_status_stream_populates_the_status_cache(monkeypatch) -> None:
         stream = printer.watch_status()
         assert await anext(stream) == status
         await stream.aclose()
+        printer._connect_with_retries.assert_awaited_once_with(
+            push_period_ms=printer_module.MONITOR_PUSH_PERIOD_MS
+        )
         return printer
 
     printer = asyncio.run(run())
@@ -325,7 +386,52 @@ def test_video_recording_retries_transient_camera_errors(monkeypatch, tmp_path) 
 
     record_once, sleep = asyncio.run(run())
     assert record_once.await_count == 2
-    assert [call.args[0] for call in sleep.await_args_list] == [1]
+    assert [call.args[0] for call in sleep.await_args_list] == [10]
+
+
+def test_camera_snapshot_waits_for_video_recording(monkeypatch, tmp_path) -> None:
+    async def run() -> tuple[asyncio.Event, asyncio.Event, CentauriPrinter]:
+        video_started = asyncio.Event()
+        finish_video = asyncio.Event()
+        snapshot_started = asyncio.Event()
+
+        async def record_once(_path, _duration):
+            video_started.set()
+            await finish_video.wait()
+
+        class ConnectedPrinter:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return None
+
+            async def snapshot(self):
+                snapshot_started.set()
+                return b"jpeg"
+
+        printer = CentauriPrinter("printer.local")
+        monkeypatch.setattr(
+            printer, "_record_video_once", AsyncMock(side_effect=record_once)
+        )
+        monkeypatch.setattr(
+            printer, "_connect_once", AsyncMock(return_value=ConnectedPrinter())
+        )
+        video_task = asyncio.create_task(printer.record_video(tmp_path / "clip.mp4", 8))
+        await video_started.wait()
+        snapshot_task = asyncio.create_task(printer.snapshot())
+        await asyncio.sleep(0)
+        assert printer.camera_busy
+        assert not snapshot_started.is_set()
+        finish_video.set()
+        await video_task
+        assert await snapshot_task == b"jpeg"
+        return video_started, snapshot_started, printer
+
+    video_started, snapshot_started, printer = asyncio.run(run())
+    assert video_started.is_set()
+    assert snapshot_started.is_set()
+    assert not printer.camera_busy
 
 
 def test_video_handler_acknowledges_recording_before_sending_clip(monkeypatch) -> None:
@@ -373,7 +479,8 @@ def test_video_handler_acknowledges_recording_before_sending_clip(monkeypatch) -
 
     events, reply_text = asyncio.run(run())
     assert events == [
-        "🎥 Inicié la grabación de 8 segundos. Te enviaré el video cuando termine.",
+        "🎥 Prepararé y grabaré 8 segundos. Pausaré el monitor SDCP durante la "
+        "captura y te enviaré el video al terminar.",
         "record",
         "video",
     ]

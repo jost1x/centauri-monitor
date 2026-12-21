@@ -199,9 +199,38 @@ async def state(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if message is None:
         return
+    if getattr(context, "args", []) not in ([], ["ahora"]):
+        await message.reply_text("Uso: /estado [ahora].")
+        return
+    force_refresh = getattr(context, "args", []) == ["ahora"]
     printer = get_printer(context)
+    application = cast(
+        TelegramApplication,
+        cast(Any, cast(TelegramContext, context)).application,
+    )
+    pause_event = application.bot_data.get("monitor_pause_event")
+    monitor_paused = pause_event is not None and pause_event.is_set()
+
+    if monitor_paused and not force_refresh:
+        cached = printer.cached_status()
+        if cached is None:
+            await message.reply_text(
+                "El monitor SDCP está pausado y no hay un estado guardado. "
+                "Usa /estado ahora para consultar la impresora."
+            )
+            return
+        await message.reply_text(
+            format_status(cached.status, cached.observed_at)
+            + "\n\n"
+            + "Monitor SDCP pausado; estado guardado hace "
+            + f"{format_duration(cached.age_seconds)}. "
+            + "Usa /estado ahora para consultar la impresora.",
+            parse_mode="HTML",
+        )
+        return
+
     cached = printer.fresh_cached_status()
-    if cached is not None:
+    if cached is not None and not force_refresh:
         await message.reply_text(
             format_status(cached.status, cached.observed_at)
             + "\n\n"
@@ -246,8 +275,13 @@ async def photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if message is None:
         return
+    printer = get_printer(context)
+    if printer.camera_busy:
+        await message.reply_text(
+            "La cámara está ocupada; tomaré la foto cuando termine la operación actual."
+        )
     try:
-        frame = await get_printer(context).snapshot()
+        frame = await printer.snapshot()
         await message.reply_photo(photo=frame, caption="Cámara de la impresora")
     except Exception:
         logger.exception("Could not get printer snapshot")
