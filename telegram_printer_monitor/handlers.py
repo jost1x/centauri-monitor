@@ -1,10 +1,11 @@
 """Telegram command and callback handlers."""
 
-from dataclasses import dataclass
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from loguru import logger
+from pycentauri.models import PrintStatus
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -13,7 +14,11 @@ from telegram import (
 )
 from telegram.ext import ContextTypes
 
-from telegram_printer_monitor.config import settings
+from telegram_printer_monitor.config import (
+    MAX_VIDEO_DURATION_SECONDS,
+    MIN_VIDEO_DURATION_SECONDS,
+    settings,
+)
 from telegram_printer_monitor.printer import CentauriPrinter
 from telegram_printer_monitor.printer_status import (
     ACTIVE_PRINT_STATUSES,
@@ -23,6 +28,7 @@ from telegram_printer_monitor.printer_status import (
 )
 
 ALLOWED_CHAT_IDS = set(settings.allowed_chat_ids)
+VIDEO_DURATION_ARGUMENT_COUNT = 1
 
 
 @dataclass(frozen=True)
@@ -36,7 +42,7 @@ class ControlCommand:
 
 CONTROL_COMMANDS = {
     "pausar": ControlCommand(
-        allowed_statuses=frozenset({13}),
+        allowed_statuses=frozenset({PrintStatus.PRINTING}),
         operation="pause",
         success_message="Impresión pausada.",
         rejected_message=(
@@ -45,7 +51,7 @@ CONTROL_COMMANDS = {
         ),
     ),
     "reanudar": ControlCommand(
-        allowed_statuses=frozenset({6}),
+        allowed_statuses=frozenset({PrintStatus.PAUSED}),
         operation="resume",
         success_message="Impresión reanudada.",
         rejected_message=(
@@ -141,21 +147,24 @@ async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     duration = settings.video_duration_seconds
     if context.args:
-        if len(context.args) != 1:
+        if len(context.args) != VIDEO_DURATION_ARGUMENT_COUNT:
             await update.effective_message.reply_text(
-                "Uso: /video [segundos], entre 3 y 30."
+                "Uso: /video [segundos], entre "
+                f"{MIN_VIDEO_DURATION_SECONDS} y {MAX_VIDEO_DURATION_SECONDS}."
             )
             return
         try:
             duration = int(context.args[0])
         except ValueError:
             await update.effective_message.reply_text(
-                "Uso: /video [segundos], entre 3 y 30."
+                "Uso: /video [segundos], entre "
+                f"{MIN_VIDEO_DURATION_SECONDS} y {MAX_VIDEO_DURATION_SECONDS}."
             )
             return
-        if not 3 <= duration <= 30:
+        if not MIN_VIDEO_DURATION_SECONDS <= duration <= MAX_VIDEO_DURATION_SECONDS:
             await update.effective_message.reply_text(
-                "La duración debe estar entre 3 y 30 segundos."
+                "La duración debe estar entre "
+                f"{MIN_VIDEO_DURATION_SECONDS} y {MAX_VIDEO_DURATION_SECONDS} segundos."
             )
             return
 

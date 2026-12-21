@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from http import HTTPStatus
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -10,6 +11,11 @@ from urllib.request import urlopen
 from pycentauri import Printer, discover
 
 from telegram_printer_monitor.config import settings
+
+DISCOVERY_TIMEOUT_SECONDS = 3.0
+THUMBNAIL_REQUEST_TIMEOUT_SECONDS = 3
+CAMERA_STREAM_PORT = 3031
+VIDEO_ENCODING_TIMEOUT_GRACE_SECONDS = 20
 
 
 class CentauriPrinter:
@@ -22,7 +28,7 @@ class CentauriPrinter:
     async def _connect(self, *, enable_control: bool = False) -> Printer:
         if self.mainboard_id is None:
             discovered = await discover(
-                timeout=3.0,
+                timeout=DISCOVERY_TIMEOUT_SECONDS,
                 broadcast_address=self.host,
             )
             self.mainboard_id = next(
@@ -62,8 +68,11 @@ class CentauriPrinter:
 
         def fetch() -> bytes | None:
             try:
-                with urlopen(url, timeout=3) as response:
-                    if response.status != 200 or response.headers.get_content_type() != "image/png":
+                with urlopen(url, timeout=THUMBNAIL_REQUEST_TIMEOUT_SECONDS) as response:
+                    if (
+                        response.status != HTTPStatus.OK
+                        or response.headers.get_content_type() != "image/png"
+                    ):
                         return None
                     return response.read()
             except (HTTPError, URLError, TimeoutError, OSError):
@@ -80,7 +89,7 @@ class CentauriPrinter:
             "error",
             "-y",
             "-i",
-            f"http://{self.host}:3031/video",
+            f"http://{self.host}:{CAMERA_STREAM_PORT}/video",
             "-t",
             str(duration_seconds),
             "-an",
@@ -98,13 +107,14 @@ class CentauriPrinter:
         )
         try:
             _, stderr = await asyncio.wait_for(
-                process.communicate(), timeout=duration_seconds + 20
+                process.communicate(),
+                timeout=duration_seconds + VIDEO_ENCODING_TIMEOUT_GRACE_SECONDS,
             )
         except TimeoutError:
             process.kill()
             await process.communicate()
             raise RuntimeError("FFmpeg timed out while recording the camera") from None
-        if process.returncode != 0:
+        if process.returncode:
             message = stderr.decode(errors="replace").strip()
             raise RuntimeError(f"FFmpeg could not record the camera: {message}")
 

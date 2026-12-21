@@ -3,14 +3,14 @@
 import asyncio
 
 from loguru import logger
+from pycentauri.models import PrintStatus
 from telegram.ext import Application
 
 from telegram_printer_monitor.config import settings
 from telegram_printer_monitor.printer import CentauriPrinter
 from telegram_printer_monitor.printer_status import ACTIVE_PRINT_STATUSES
 
-COMPLETED_STATUS = 9
-ERROR_STATUS = 14
+MONITOR_RETRY_DELAY_SECONDS = 15
 
 
 async def notify_print_started(
@@ -72,8 +72,11 @@ async def monitor_prints(application: Application) -> None:
                     first_status = False
                     continue
 
-                if active_print and info.status in {COMPLETED_STATUS, ERROR_STATUS}:
-                    if info.status == COMPLETED_STATUS:
+                if active_print and info.status in {
+                    PrintStatus.COMPLETED,
+                    PrintStatus.ERROR,
+                }:
+                    if info.status == PrintStatus.COMPLETED:
                         message = f"✅ Impresión completada: {filename or 'sin nombre'}"
                     else:
                         message = f"⚠️ La impresora reportó un error en: {filename or 'sin nombre'}"
@@ -94,8 +97,11 @@ async def monitor_prints(application: Application) -> None:
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("Printer status monitor disconnected; retrying in 15 seconds")
-            await asyncio.sleep(15)
+            logger.exception(
+                "Printer status monitor disconnected; retrying in {} seconds",
+                MONITOR_RETRY_DELAY_SECONDS,
+            )
+            await asyncio.sleep(MONITOR_RETRY_DELAY_SECONDS)
 
 
 async def start_monitor(application: Application) -> None:

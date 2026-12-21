@@ -7,6 +7,10 @@ from dynaconf import Dynaconf
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, SecretStr, field_validator, model_validator
 
+DEFAULT_VIDEO_DURATION_SECONDS = 8
+MIN_VIDEO_DURATION_SECONDS = 3
+MAX_VIDEO_DURATION_SECONDS = 30
+
 dynaconf = Dynaconf(envvar_prefix=False, load_dotenv=True)
 
 
@@ -18,7 +22,7 @@ class AppSettings(BaseModel):
     allowed_chat_ids: list[int]
     log_level: str = "INFO"
     timezone: str = "America/Santiago"
-    video_duration_seconds: int = 8
+    video_duration_seconds: int = DEFAULT_VIDEO_DURATION_SECONDS
     ffmpeg_path: str = "ffmpeg"
 
     @model_validator(mode="before")
@@ -48,8 +52,11 @@ class AppSettings(BaseModel):
     @field_validator("video_duration_seconds")
     @classmethod
     def validate_video_duration(cls, value: int) -> int:
-        if not 3 <= value <= 30:
-            raise ValueError("must be between 3 and 30 seconds")
+        if not MIN_VIDEO_DURATION_SECONDS <= value <= MAX_VIDEO_DURATION_SECONDS:
+            raise ValueError(
+                "must be between "
+                f"{MIN_VIDEO_DURATION_SECONDS} and {MAX_VIDEO_DURATION_SECONDS} seconds"
+            )
         return value
 
     @field_validator("timezone")
@@ -69,7 +76,9 @@ settings = AppSettings.model_validate(
         "allowed_chat_ids": dynaconf.get("ALLOWED_CHAT_IDS", ""),
         "log_level": dynaconf.get("LOG_LEVEL", "INFO"),
         "timezone": dynaconf.get("TIMEZONE", "America/Santiago"),
-        "video_duration_seconds": dynaconf.get("VIDEO_DURATION_SECONDS", 8),
+        "video_duration_seconds": dynaconf.get(
+            "VIDEO_DURATION_SECONDS", DEFAULT_VIDEO_DURATION_SECONDS
+        ),
         "ffmpeg_path": dynaconf.get("FFMPEG_PATH", "ffmpeg"),
     }
 )

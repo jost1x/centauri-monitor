@@ -428,7 +428,7 @@ dependencies = [
 requires-dist = [
     { name = "dynaconf", specifier = ">=3.2,<4" },
     { name = "loguru", specifier = ">=0.7,<1" },
-    { name = "pycentauri", specifier = ">=0.6" },
+    { name = "pycentauri", specifier = ">=0.9.1" },
     { name = "pydantic", specifier = ">=2.7,<3" },
     { name = "python-telegram-bot", specifier = ">=22,<23" },
     { name = "tzdata", specifier = ">=2024.1" },

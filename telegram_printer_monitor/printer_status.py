@@ -5,29 +5,49 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from pycentauri import Status
+from pycentauri.models import PrintStatus
 
 from telegram_printer_monitor.config import settings
 
 STATUS_NAMES = {
-    0: "En espera",
-    1: "Homing",
-    5: "Pausando",
-    6: "Pausada",
-    7: "Deteniendo",
-    8: "Detenida",
-    9: "Completada",
-    13: "Imprimiendo",
-    14: "Error",
-    15: "Nivelando",
-    16: "Precalentando",
+    PrintStatus.IDLE: "En espera",
+    PrintStatus.HOMING: "Homing",
+    PrintStatus.PAUSING: "Pausando",
+    PrintStatus.PAUSED: "Pausada",
+    PrintStatus.STOPPING: "Deteniendo",
+    PrintStatus.STOPPED: "Detenida",
+    PrintStatus.COMPLETED: "Completada",
+    PrintStatus.PRINTING: "Imprimiendo",
+    PrintStatus.ERROR: "Error",
+    PrintStatus.AUTO_LEVELING: "Nivelando",
+    PrintStatus.PREHEATING: "Precalentando",
 }
-ACTIVE_PRINT_STATUSES = frozenset({1, 5, 6, 13, 15, 16})
+ACTIVE_PRINT_STATUSES = frozenset(
+    {
+        PrintStatus.HOMING,
+        PrintStatus.PAUSING,
+        PrintStatus.PAUSED,
+        PrintStatus.PRINTING,
+        PrintStatus.AUTO_LEVELING,
+        PrintStatus.PREHEATING,
+    }
+)
+REMAINING_TIME_STATUSES = frozenset(
+    {
+        PrintStatus.PAUSING,
+        PrintStatus.PAUSED,
+        PrintStatus.RESUMING,
+        PrintStatus.PRINTING,
+    }
+)
+SECONDS_PER_MINUTE = 60
+SECONDS_PER_HOUR = 60 * SECONDS_PER_MINUTE
 
 
 def format_duration(seconds: float) -> str:
     total_seconds = max(0, int(seconds))
-    hours, remainder = divmod(total_seconds, 3600)
-    minutes, seconds = divmod(remainder, 60)
+    hours, remainder = divmod(total_seconds, SECONDS_PER_HOUR)
+    minutes, seconds = divmod(remainder, SECONDS_PER_MINUTE)
     if hours:
         return f"{hours} h {minutes:02} min"
     return f"{minutes} min {seconds:02} s"
@@ -62,7 +82,7 @@ def format_status(status: Status) -> str:
         lines.append(f"Capa: {info.current_layer} / {info.total_layer}")
     if info.current_ticks > 0:
         lines.append(f"Transcurrido: {format_duration(info.current_ticks)}")
-    if info.total_ticks > 0 and info.status in {5, 6, 12, 13}:
+    if info.total_ticks > 0 and info.status in REMAINING_TIME_STATUSES:
         remaining = max(0, info.total_ticks - info.current_ticks)
         lines.append(f"Restante estimado: {format_duration(remaining)}")
 
