@@ -17,7 +17,7 @@ dependencies = [
 dev = [
     "pre-commit>=4.7,<5",
     "pyright>=1.1.414,<2",
-    "pytest>=8,<9",
+    "pytest>=9,<10",
     "ruff>=0.17.8",
 ]
 
