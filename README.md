@@ -9,8 +9,10 @@ y obtiene una captura de la cámara integrada.
 - `/estado`: estado, archivo, porcentaje, capas, tiempo transcurrido/restante
   estimado y temperaturas actuales/objetivo. Reintenta hasta 3 veces ante
   fallos transitorios, con pausas de 1 y 2 segundos.
-- `/foto`: captura actual de la cámara.
-- `/video [segundos]`: graba y envía un clip MP4; si omites la duración usa
+- `/foto`: captura actual de la cámara, con hasta 3 intentos ante fallos
+  transitorios.
+- `/video [segundos]`: avisa al iniciar, graba y envía un clip MP4; también
+  reintenta hasta 3 veces ante fallos transitorios. Si omites la duración usa
   `VIDEO_DURATION_SECONDS` (8 segundos por defecto). Admite de 3 a 30 segundos.
 - `/pausar` y `/reanudar`: control de impresión.
 - `/detener`: pide confirmación antes de detener.

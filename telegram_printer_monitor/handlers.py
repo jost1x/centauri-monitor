@@ -180,6 +180,10 @@ async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     video_path = Path(temporary_file.name)
     temporary_file.close()
     try:
+        await update.effective_message.reply_text(
+            f"🎥 Inicié la grabación de {duration} segundos. "
+            "Te enviaré el video cuando termine."
+        )
         await get_printer(context).record_video(
             video_path, duration
         )

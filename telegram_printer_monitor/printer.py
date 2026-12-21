@@ -139,7 +139,16 @@ class CentauriPrinter:
         return None
 
     async def record_video(self, output_path: Path, duration_seconds: int) -> None:
-        """Record a short MP4 clip from the printer's MJPEG stream."""
+        """Record a short MP4 clip, retrying transient camera failures."""
+
+        async def capture_video() -> None:
+            await self._record_video_once(output_path, duration_seconds)
+
+        await self._retry_operation("camera video", capture_video)
+
+    async def _record_video_once(
+        self, output_path: Path, duration_seconds: int
+    ) -> None:
         process = await asyncio.create_subprocess_exec(
             settings.ffmpeg_path,
             "-hide_banner",

@@ -210,6 +210,69 @@ def test_status_read_retries_with_exponential_backoff(monkeypatch) -> None:
     assert [call.args[0] for call in sleep.await_args_list] == [1, 2]
 
 
+def test_video_recording_retries_transient_camera_errors(monkeypatch, tmp_path) -> None:
+    async def run() -> tuple[AsyncMock, AsyncMock]:
+        printer = CentauriPrinter("printer.local")
+        record_once = AsyncMock(
+            side_effect=[ConnectionError("camera not ready"), None]
+        )
+        sleep = AsyncMock()
+        monkeypatch.setattr(printer, "_record_video_once", record_once)
+        monkeypatch.setattr(printer_module.asyncio, "sleep", sleep)
+        await printer.record_video(tmp_path / "clip.mp4", 8)
+        return record_once, sleep
+
+    record_once, sleep = asyncio.run(run())
+    assert record_once.await_count == 2
+    assert [call.args[0] for call in sleep.await_args_list] == [1]
+
+
+def test_video_handler_acknowledges_recording_before_sending_clip(monkeypatch) -> None:
+    async def run() -> tuple[list[str], AsyncMock]:
+        events: list[str] = []
+
+        async def record_video(path, _duration):
+            events.append("record")
+            path.write_bytes(b"mp4")
+
+        async def reply_text(message):
+            events.append(message)
+
+        async def reply_video(**_kwargs):
+            events.append("video")
+
+        printer = SimpleNamespace(record_video=AsyncMock(side_effect=record_video))
+        message = SimpleNamespace(
+            reply_text=AsyncMock(side_effect=reply_text),
+            reply_video=AsyncMock(side_effect=reply_video),
+        )
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(id=42),
+            effective_message=message,
+        )
+        context = SimpleNamespace(
+            application=SimpleNamespace(bot_data={"printer": printer}),
+            args=[],
+        )
+        monkeypatch.setattr(handlers_module, "ALLOWED_CHAT_IDS", {42})
+        monkeypatch.setattr(
+            handlers_module,
+            "settings",
+            SimpleNamespace(video_duration_seconds=8),
+        )
+
+        await handlers_module.video(update, context)
+        return events, message.reply_text
+
+    events, reply_text = asyncio.run(run())
+    assert events == [
+        "🎥 Inicié la grabación de 8 segundos. Te enviaré el video cuando termine.",
+        "record",
+        "video",
+    ]
+    reply_text.assert_awaited_once()
+
+
 def test_run_uses_bounded_telegram_bootstrap_retries(monkeypatch) -> None:
     app = SimpleNamespace(run_polling=Mock())
     monkeypatch.setattr(bot_module, "build_application", lambda: app)
