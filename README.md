@@ -23,7 +23,10 @@ y obtiene una captura de la cámara integrada.
 
 - `config.py`: carga Dynaconf y valida la configuración con Pydantic.
 - `printer.py`: adapta las operaciones de `pycentauri`.
-- `handlers.py`: procesa comandos y respuestas de Telegram.
+- `printer_status.py`: centraliza los estados y el formato de la impresora.
+- `handlers.py`: procesa comandos y respuestas de Telegram; define las reglas
+  de los controles en una tabla.
+- `monitor.py`: observa la impresión y envía avisos.
 - `bot.py`: registra handlers y ejecuta el polling.
 - `main.py`: punto de entrada.
 

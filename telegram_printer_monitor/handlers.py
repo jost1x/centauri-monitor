@@ -1,10 +1,8 @@
 """Telegram command and callback handlers."""
 
-import html
+from dataclasses import dataclass
 import tempfile
-from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from loguru import logger
 from telegram import (
@@ -17,22 +15,55 @@ from telegram.ext import ContextTypes
 
 from telegram_printer_monitor.config import settings
 from telegram_printer_monitor.printer import CentauriPrinter
+from telegram_printer_monitor.printer_status import (
+    ACTIVE_PRINT_STATUSES,
+    format_status,
+    print_status_code,
+    status_label,
+)
 
-STATUS_NAMES = {
-    0: "En espera",
-    1: "Homing",
-    5: "Pausando",
-    6: "Pausada",
-    7: "Deteniendo",
-    8: "Detenida",
-    9: "Completada",
-    13: "Imprimiendo",
-    14: "Error",
-    15: "Nivelando",
-    16: "Precalentando",
-}
 ALLOWED_CHAT_IDS = set(settings.allowed_chat_ids)
-ACTIVE_PRINT_STATUSES = {1, 5, 6, 13, 15, 16}
+
+
+@dataclass(frozen=True)
+class ControlCommand:
+    allowed_statuses: frozenset[int]
+    operation: str | None
+    success_message: str | None
+    rejected_message: str
+    needs_confirmation: bool = False
+
+
+CONTROL_COMMANDS = {
+    "pausar": ControlCommand(
+        allowed_statuses=frozenset({13}),
+        operation="pause",
+        success_message="Impresión pausada.",
+        rejected_message=(
+            "Solo puedo pausar mientras la impresora está imprimiendo "
+            "(estado actual: {status})."
+        ),
+    ),
+    "reanudar": ControlCommand(
+        allowed_statuses=frozenset({6}),
+        operation="resume",
+        success_message="Impresión reanudada.",
+        rejected_message=(
+            "Solo puedo reanudar una impresión pausada "
+            "(estado actual: {status})."
+        ),
+    ),
+    "detener": ControlCommand(
+        allowed_statuses=ACTIVE_PRINT_STATUSES,
+        operation="stop",
+        success_message="Se solicitó detener la impresión.",
+        rejected_message=(
+            "No hay una impresión activa para detener "
+            "(estado actual: {status})."
+        ),
+        needs_confirmation=True,
+    ),
+}
 
 
 def authorized(update: Update) -> bool:
@@ -42,71 +73,6 @@ def authorized(update: Update) -> bool:
 
 def get_printer(context: ContextTypes.DEFAULT_TYPE) -> CentauriPrinter:
     return context.application.bot_data["printer"]
-
-
-def format_duration(seconds: float) -> str:
-    total_seconds = max(0, int(seconds))
-    hours, remainder = divmod(total_seconds, 3600)
-    minutes, seconds = divmod(remainder, 60)
-    if hours:
-        return f"{hours} h {minutes:02} min"
-    return f"{minutes} min {seconds:02} s"
-
-
-def format_temperature(actual: float | None, target: float | None) -> str:
-    if actual is None:
-        return "—"
-    if target is None:
-        return f"{actual:.1f} °C"
-    return f"{actual:.1f} / {target:.0f} °C"
-
-
-def format_status(status) -> str:
-    info = status.print_info
-    state = STATUS_NAMES.get(info.status, f"Estado {info.status}")
-    checked_at = datetime.now(ZoneInfo(settings.timezone))
-    lines = [
-        "🖨️ <b>Elegoo Centauri Carbon</b>",
-        f"Estado: <b>{state}</b>",
-        f"Consultado: {checked_at:%d-%m-%Y %H:%M:%S %Z}",
-    ]
-
-    if info.filename:
-        lines.append(f"Archivo: <code>{html.escape(info.filename)}</code>")
-    if info.progress is not None:
-        lines.append(f"Progreso: {info.progress:.1f}%")
-    if info.total_layer:
-        lines.append(f"Capa: {info.current_layer} / {info.total_layer}")
-    if info.current_ticks > 0:
-        lines.append(f"Transcurrido: {format_duration(info.current_ticks)}")
-    if info.total_ticks > 0 and info.status in {5, 6, 12, 13}:
-        remaining = max(0, info.total_ticks - info.current_ticks)
-        lines.append(f"Restante estimado: {format_duration(remaining)}")
-
-    lines.append(
-        "Boquilla: "
-        + format_temperature(status.temp_nozzle, status.temp_nozzle_target)
-    )
-    lines.append(
-        "Cama: " + format_temperature(status.temp_bed, status.temp_bed_target)
-    )
-    if status.temp_chamber is not None:
-        lines.append(f"Cámara: {status.temp_chamber:.1f} °C")
-    if info.print_speed is not None:
-        lines.append(f"Velocidad: {info.print_speed}%")
-    return "\n".join(lines)
-
-
-def print_status_code(status) -> int | None:
-    if status.print_info is None:
-        return None
-    return status.print_info.status
-
-
-def status_label(status_code: int | None) -> str:
-    if status_code is None:
-        return "desconocido"
-    return STATUS_NAMES.get(status_code, f"estado {status_code}")
 
 
 async def deny(update: Update) -> None:
@@ -217,29 +183,35 @@ async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         video_path.unlink(missing_ok=True)
 
 
-async def control(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def control(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    command_name: str,
+) -> None:
     if not authorized(update):
         await deny(update)
         return
-    action = update.effective_message.text.split()[0].lstrip("/")
+    command = CONTROL_COMMANDS[command_name]
     printer = get_printer(context)
     try:
         status = await printer.status()
         status_code = print_status_code(status)
     except Exception:
-        logger.exception("Could not read printer status before control: {}", action)
+        logger.exception(
+            "Could not read printer status before control: {}", command_name
+        )
         await update.effective_message.reply_text(
             "No pude consultar el estado de la impresora; no ejecuté la acción."
         )
         return
 
-    if action == "detener":
-        if status_code not in ACTIVE_PRINT_STATUSES:
-            await update.effective_message.reply_text(
-                "No hay una impresión activa para detener "
-                f"(estado actual: {status_label(status_code)})."
-            )
-            return
+    if status_code not in command.allowed_statuses:
+        await update.effective_message.reply_text(
+            command.rejected_message.format(status=status_label(status_code))
+        )
+        return
+
+    if command.needs_confirmation:
         keyboard = InlineKeyboardMarkup(
             [[
                 InlineKeyboardButton("Sí, detener impresión", callback_data="stop:yes"),
@@ -251,30 +223,20 @@ async def control(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
 
-    if action == "pausar" and status_code != 13:
-        await update.effective_message.reply_text(
-            "Solo puedo pausar mientras la impresora está imprimiendo "
-            f"(estado actual: {status_label(status_code)})."
-        )
-        return
-    if action == "reanudar" and status_code != 6:
-        await update.effective_message.reply_text(
-            "Solo puedo reanudar una impresión pausada "
-            f"(estado actual: {status_label(status_code)})."
-        )
-        return
-
     try:
-        if action == "pausar":
-            await printer.pause()
-            message = "Impresión pausada."
-        else:
-            await printer.resume()
-            message = "Impresión reanudada."
-        await update.effective_message.reply_text(message)
+        assert command.operation is not None
+        await getattr(printer, command.operation)()
+        await update.effective_message.reply_text(command.success_message)
     except Exception:
-        logger.exception("Printer control failed: {}", action)
+        logger.exception("Printer control failed: {}", command_name)
         await update.effective_message.reply_text("No pude ejecutar esa acción.")
+
+
+def control_handler(command_name: str):
+    async def handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await control(update, context, command_name)
+
+    return handler
 
 
 async def stop_confirmation(
@@ -294,7 +256,8 @@ async def stop_confirmation(
         printer = get_printer(context)
         status = await printer.status()
         status_code = print_status_code(status)
-        if status_code not in ACTIVE_PRINT_STATUSES:
+        stop_command = CONTROL_COMMANDS["detener"]
+        if status_code not in stop_command.allowed_statuses:
             await query.edit_message_text(
                 "La impresión ya no está activa "
                 f"(estado actual: {status_label(status_code)}); no se detuvo."
