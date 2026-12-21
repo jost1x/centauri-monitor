@@ -27,8 +27,10 @@ class BotData(TypedDict):
     monitor_paused_until: NotRequired[float]
 
 
-TelegramContext = CallbackContext[ExtBot[None], dict[Any, Any], dict[Any, Any], BotData]
-TelegramApplication = Application[
+type TelegramContext = CallbackContext[
+    ExtBot[None], dict[Any, Any], dict[Any, Any], BotData
+]
+type TelegramApplication = Application[
     ExtBot[None],
     TelegramContext,
     dict[Any, Any],
