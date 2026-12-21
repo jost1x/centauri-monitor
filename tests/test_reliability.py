@@ -181,6 +181,35 @@ def test_thumbnail_fetch_retries_until_preview_is_available(monkeypatch) -> None
     assert asyncio.run(run()) == b"rendered-png"
 
 
+def test_status_read_retries_with_exponential_backoff(monkeypatch) -> None:
+    class ConnectedPrinter:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def status(self):
+            return "ready"
+
+    async def run() -> tuple[str, AsyncMock, AsyncMock]:
+        printer = CentauriPrinter("printer.local")
+        connect = AsyncMock(
+            side_effect=[ConnectionError("temporary failure")] * 2
+            + [ConnectedPrinter()]
+        )
+        sleep = AsyncMock()
+        monkeypatch.setattr(printer, "_connect_once", connect)
+        monkeypatch.setattr(printer_module.asyncio, "sleep", sleep)
+        result = await printer.status()
+        return result, connect, sleep
+
+    result, connect, sleep = asyncio.run(run())
+    assert result == "ready"
+    assert connect.await_count == 3
+    assert [call.args[0] for call in sleep.await_args_list] == [1, 2]
+
+
 def test_run_uses_bounded_telegram_bootstrap_retries(monkeypatch) -> None:
     app = SimpleNamespace(run_polling=Mock())
     monkeypatch.setattr(bot_module, "build_application", lambda: app)

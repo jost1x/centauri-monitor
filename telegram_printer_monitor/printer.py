@@ -1,13 +1,15 @@
 """Client operations for the Centauri Carbon printer."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from http import HTTPStatus
 from pathlib import Path
+from typing import TypeVar
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import urlopen
 
+from loguru import logger
 from pycentauri import Printer, discover
 
 from telegram_printer_monitor.config import settings
@@ -18,6 +20,11 @@ THUMBNAIL_MAX_ATTEMPTS = 3
 THUMBNAIL_RETRY_DELAY_SECONDS = 2
 CAMERA_STREAM_PORT = 3031
 VIDEO_ENCODING_TIMEOUT_GRACE_SECONDS = 20
+PRINTER_OPERATION_MAX_ATTEMPTS = 3
+PRINTER_RETRY_BASE_DELAY_SECONDS = 1
+PRINTER_RETRY_MAX_DELAY_SECONDS = 4
+
+ResultT = TypeVar("ResultT")
 
 
 class CentauriPrinter:
@@ -27,7 +34,7 @@ class CentauriPrinter:
         self.host = host
         self.mainboard_id: str | None = None
 
-    async def _connect(self, *, enable_control: bool = False) -> Printer:
+    async def _connect_once(self, *, enable_control: bool = False) -> Printer:
         if self.mainboard_id is None:
             discovered = await discover(
                 timeout=DISCOVERY_TIMEOUT_SECONDS,
@@ -47,19 +54,60 @@ class CentauriPrinter:
             mainboard_id=self.mainboard_id,
         )
 
+    async def _retry_operation(
+        self,
+        operation_name: str,
+        operation: Callable[[], Awaitable[ResultT]],
+    ) -> ResultT:
+        retry_delay = PRINTER_RETRY_BASE_DELAY_SECONDS
+        for attempt in range(1, PRINTER_OPERATION_MAX_ATTEMPTS + 1):
+            try:
+                return await operation()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if attempt == PRINTER_OPERATION_MAX_ATTEMPTS:
+                    raise
+                logger.warning(
+                    "Printer {} attempt {}/{} failed; retrying in {} seconds",
+                    operation_name,
+                    attempt,
+                    PRINTER_OPERATION_MAX_ATTEMPTS,
+                    retry_delay,
+                )
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(
+                    retry_delay * 2,
+                    PRINTER_RETRY_MAX_DELAY_SECONDS,
+                )
+
+        raise RuntimeError("printer retry loop exited without a result")
+
+    async def _connect_with_retries(self, *, enable_control: bool = False) -> Printer:
+        async def connect() -> Printer:
+            return await self._connect_once(enable_control=enable_control)
+
+        return await self._retry_operation("connect", connect)
+
     async def status(self):
-        async with await self._connect() as printer:
-            return await printer.status()
+        async def read_status():
+            async with await self._connect_once() as printer:
+                return await printer.status()
+
+        return await self._retry_operation("status", read_status)
 
     async def watch_status(self) -> AsyncIterator:
         """Yield printer status updates for the lifetime of the connection."""
-        async with await self._connect() as printer:
+        async with await self._connect_with_retries() as printer:
             async for status in printer.watch():
                 yield status
 
     async def snapshot(self):
-        async with await Printer.connect(self.host) as printer:
-            return await printer.snapshot()
+        async def capture_snapshot():
+            async with await self._connect_once() as printer:
+                return await printer.snapshot()
+
+        return await self._retry_operation("camera snapshot", capture_snapshot)
 
     async def print_thumbnail(self, task_id: str) -> bytes | None:
         """Fetch the printer's rendered preview for a print task, when available."""
@@ -129,13 +177,13 @@ class CentauriPrinter:
             raise RuntimeError(f"FFmpeg could not record the camera: {message}")
 
     async def pause(self) -> None:
-        async with await self._connect(enable_control=True) as printer:
+        async with await self._connect_with_retries(enable_control=True) as printer:
             await printer.pause()
 
     async def resume(self) -> None:
-        async with await self._connect(enable_control=True) as printer:
+        async with await self._connect_with_retries(enable_control=True) as printer:
             await printer.resume()
 
     async def stop(self) -> None:
-        async with await self._connect(enable_control=True) as printer:
+        async with await self._connect_with_retries(enable_control=True) as printer:
             await printer.stop()
