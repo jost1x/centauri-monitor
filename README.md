@@ -14,8 +14,9 @@ y obtiene una captura de la cámara integrada.
 - `/pausar` y `/reanudar`: control de impresión.
 - `/detener`: pide confirmación antes de detener.
 - Envía avisos a los chats autorizados cuando comienza una impresión, termina o
-  la impresora reporta un error. Al comenzar, intenta adjuntar la miniatura
-  renderizada por la impresora cuando está disponible.
+  la impresora reporta un error o se detiene. Al comenzar, intenta adjuntar la
+  miniatura renderizada por la impresora cuando está disponible. También avisa
+  una vez cuando pierde la conexión con la impresora y otra cuando la recupera.
 - `/start` muestra un teclado persistente con accesos directos a los comandos.
 - Solo responde a los chat IDs incluidos en `ALLOWED_CHAT_IDS`.
 
@@ -29,6 +30,15 @@ y obtiene una captura de la cámara integrada.
 - `monitor.py`: observa la impresión y envía avisos.
 - `bot.py`: registra handlers y ejecuta el polling.
 - `main.py`: punto de entrada.
+
+## Desarrollo
+
+Instala las dependencias de desarrollo y ejecuta las pruebas:
+
+```sh
+uv sync --group dev
+uv run pytest
+```
 
 ## Despliegue con Docker Compose
 

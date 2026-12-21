@@ -14,6 +14,8 @@ from telegram_printer_monitor.config import settings
 
 DISCOVERY_TIMEOUT_SECONDS = 3.0
 THUMBNAIL_REQUEST_TIMEOUT_SECONDS = 3
+THUMBNAIL_MAX_ATTEMPTS = 3
+THUMBNAIL_RETRY_DELAY_SECONDS = 2
 CAMERA_STREAM_PORT = 3031
 VIDEO_ENCODING_TIMEOUT_GRACE_SECONDS = 20
 
@@ -68,7 +70,9 @@ class CentauriPrinter:
 
         def fetch() -> bytes | None:
             try:
-                with urlopen(url, timeout=THUMBNAIL_REQUEST_TIMEOUT_SECONDS) as response:
+                with urlopen(
+                    url, timeout=THUMBNAIL_REQUEST_TIMEOUT_SECONDS
+                ) as response:
                     if (
                         response.status != HTTPStatus.OK
                         or response.headers.get_content_type() != "image/png"
@@ -78,7 +82,13 @@ class CentauriPrinter:
             except (HTTPError, URLError, TimeoutError, OSError):
                 return None
 
-        return await asyncio.to_thread(fetch)
+        for attempt in range(THUMBNAIL_MAX_ATTEMPTS):
+            preview = await asyncio.to_thread(fetch)
+            if preview is not None:
+                return preview
+            if attempt + 1 < THUMBNAIL_MAX_ATTEMPTS:
+                await asyncio.sleep(THUMBNAIL_RETRY_DELAY_SECONDS)
+        return None
 
     async def record_video(self, output_path: Path, duration_seconds: int) -> None:
         """Record a short MP4 clip from the printer's MJPEG stream."""

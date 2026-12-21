@@ -17,6 +17,8 @@ from telegram_printer_monitor.handlers import (
 from telegram_printer_monitor.monitor import start_monitor, stop_monitor
 from telegram_printer_monitor.printer import CentauriPrinter
 
+TELEGRAM_BOOTSTRAP_RETRIES = 5
+
 
 def build_application() -> Application:
     application = Application.builder().token(
@@ -44,4 +46,4 @@ def run() -> None:
             "ALLOWED_CHAT_IDS is empty; only the public /id setup command will work"
         )
     logger.info("Starting Telegram bot for printer {}", settings.printer_host)
-    build_application().run_polling()
+    build_application().run_polling(bootstrap_retries=TELEGRAM_BOOTSTRAP_RETRIES)

@@ -83,7 +83,9 @@ def get_printer(context: ContextTypes.DEFAULT_TYPE) -> CentauriPrinter:
 
 async def deny(update: Update) -> None:
     if update.effective_message:
-        await update.effective_message.reply_text("No tienes autorización para usar este bot.")
+        await update.effective_message.reply_text(
+            "No tienes autorización para usar este bot."
+        )
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -125,7 +127,9 @@ async def state(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     except Exception:
         logger.exception("Could not read printer status")
-        await update.effective_message.reply_text("No pude obtener el estado de la impresora.")
+        await update.effective_message.reply_text(
+            "No pude obtener el estado de la impresora."
+        )
 
 
 async def photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -134,10 +138,14 @@ async def photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     try:
         frame = await get_printer(context).snapshot()
-        await update.effective_message.reply_photo(photo=frame, caption="Cámara de la impresora")
+        await update.effective_message.reply_photo(
+            photo=frame, caption="Cámara de la impresora"
+        )
     except Exception:
         logger.exception("Could not get printer snapshot")
-        await update.effective_message.reply_text("No pude obtener una captura de la cámara.")
+        await update.effective_message.reply_text(
+            "No pude obtener una captura de la cámara."
+        )
 
 
 async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -187,7 +195,9 @@ async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     except Exception:
         logger.exception("Could not record printer video")
-        await update.effective_message.reply_text("No pude grabar el video de la cámara.")
+        await update.effective_message.reply_text(
+            "No pude grabar el video de la cámara."
+        )
     finally:
         video_path.unlink(missing_ok=True)
 

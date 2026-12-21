@@ -12,24 +12,35 @@ from telegram_printer_monitor.config import settings
 STATUS_NAMES = {
     PrintStatus.IDLE: "En espera",
     PrintStatus.HOMING: "Homing",
-    PrintStatus.PAUSING: "Pausando",
-    PrintStatus.PAUSED: "Pausada",
     PrintStatus.STOPPING: "Deteniendo",
     PrintStatus.STOPPED: "Detenida",
     PrintStatus.COMPLETED: "Completada",
+    PrintStatus.FILE_CHECKING: "Revisando archivo",
+    PrintStatus.PRINTER_CHECKING: "Revisando impresora",
+    PrintStatus.RESUMING: "Reanudando",
     PrintStatus.PRINTING: "Imprimiendo",
     PrintStatus.ERROR: "Error",
     PrintStatus.AUTO_LEVELING: "Nivelando",
     PrintStatus.PREHEATING: "Precalentando",
+    PrintStatus.RESONANCE_TESTING: "Midiendo resonancia",
+    PrintStatus.PRINT_START: "Iniciando impresión",
+    PrintStatus.PAUSING: "Pausando",
+    PrintStatus.PAUSED: "Pausada",
 }
 ACTIVE_PRINT_STATUSES = frozenset(
     {
+        PrintStatus.FILE_CHECKING,
+        PrintStatus.PRINTER_CHECKING,
+        PrintStatus.RESUMING,
+        PrintStatus.PRINT_START,
         PrintStatus.HOMING,
         PrintStatus.PAUSING,
         PrintStatus.PAUSED,
         PrintStatus.PRINTING,
         PrintStatus.AUTO_LEVELING,
         PrintStatus.PREHEATING,
+        PrintStatus.RESONANCE_TESTING,
+        PrintStatus.STOPPING,
     }
 )
 REMAINING_TIME_STATUSES = frozenset(

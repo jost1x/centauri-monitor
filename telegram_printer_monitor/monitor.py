@@ -20,11 +20,7 @@ async def notify_print_started(
     task_id: str | None,
 ) -> None:
     message = f"🖨️ Impresión iniciada: {filename or 'sin nombre'}"
-    for chat_id in settings.allowed_chat_ids:
-        try:
-            await application.bot.send_message(chat_id, message)
-        except Exception:
-            logger.exception("Could not send print-start notification to chat {}", chat_id)
+    await notify_chats(application, message)
 
     if task_id is None:
         return
@@ -44,16 +40,32 @@ async def notify_print_started(
             logger.exception("Could not send print preview to chat {}", chat_id)
 
 
+async def notify_chats(application: Application, message: str) -> None:
+    for chat_id in settings.allowed_chat_ids:
+        try:
+            await application.bot.send_message(chat_id, message)
+        except Exception:
+            logger.exception("Could not send notification to chat {}", chat_id)
+
+
 async def monitor_prints(application: Application) -> None:
     """Notify authorized chats when an observed print starts, completes, or fails."""
     printer: CentauriPrinter = application.bot_data["printer"]
     active_print = False
     filename: str | None = None
     first_status = True
+    disconnected = False
 
     while True:
         try:
             async for status in printer.watch_status():
+                if disconnected:
+                    await notify_chats(
+                        application,
+                        "✅ Se recuperó la conexión con la impresora.",
+                    )
+                    disconnected = False
+
                 info = status.print_info
                 if info is None or info.status is None:
                     continue
@@ -75,25 +87,26 @@ async def monitor_prints(application: Application) -> None:
                 if active_print and info.status in {
                     PrintStatus.COMPLETED,
                     PrintStatus.ERROR,
+                    PrintStatus.STOPPED,
                 }:
                     if info.status == PrintStatus.COMPLETED:
                         message = f"✅ Impresión completada: {filename or 'sin nombre'}"
-                    else:
-                        message = f"⚠️ La impresora reportó un error en: {filename or 'sin nombre'}"
+                    elif info.status == PrintStatus.ERROR:
+                        message = (
+                            "⚠️ La impresora reportó un error en: "
+                            f"{filename or 'sin nombre'}"
+                        )
                         if info.err_num:
                             message += f" (código {info.err_num})"
+                    else:
+                        message = f"⏹️ Impresión detenida: {filename or 'sin nombre'}"
 
-                    for chat_id in settings.allowed_chat_ids:
-                        try:
-                            await application.bot.send_message(chat_id, message)
-                        except Exception:
-                            logger.exception(
-                                "Could not send print notification to chat {}", chat_id
-                            )
+                    await notify_chats(application, message)
 
                     active_print = False
                     filename = None
                 first_status = False
+            raise ConnectionError("printer status stream ended")
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -101,6 +114,12 @@ async def monitor_prints(application: Application) -> None:
                 "Printer status monitor disconnected; retrying in {} seconds",
                 MONITOR_RETRY_DELAY_SECONDS,
             )
+            if not disconnected:
+                await notify_chats(
+                    application,
+                    "⚠️ Se perdió la conexión con la impresora. Intentaré reconectar.",
+                )
+                disconnected = True
             await asyncio.sleep(MONITOR_RETRY_DELAY_SECONDS)
 
 

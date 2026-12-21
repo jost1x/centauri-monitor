@@ -1,0 +1,190 @@
+"""Regression coverage for polling, printer monitoring, and print transitions."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from pycentauri import Status
+from pycentauri.models import PrintStatus
+
+from telegram_printer_monitor import bot as bot_module
+from telegram_printer_monitor import handlers as handlers_module
+from telegram_printer_monitor import monitor as monitor_module
+from telegram_printer_monitor import printer as printer_module
+from telegram_printer_monitor.monitor import monitor_prints
+from telegram_printer_monitor.printer import CentauriPrinter
+
+
+def make_status(code: int) -> Status:
+    return Status.from_payload(
+        {
+            "PrintInfo": {
+                "Status": code,
+                "Filename": "part.gcode",
+                "TaskId": "task-id",
+                "ErrNum": 7,
+            }
+        }
+    )
+
+
+class StatusStreamPrinter:
+    def __init__(self, statuses: list[Status]) -> None:
+        self.statuses = statuses
+        self.drained = asyncio.Event()
+
+    async def watch_status(self):
+        for status in self.statuses:
+            yield status
+        self.drained.set()
+        await asyncio.Event().wait()
+
+    async def print_thumbnail(self, task_id: str) -> bytes | None:
+        return None
+
+
+def make_application(printer: object) -> SimpleNamespace:
+    return SimpleNamespace(
+        bot_data={"printer": printer},
+        bot=SimpleNamespace(
+            send_message=AsyncMock(),
+            send_photo=AsyncMock(),
+        ),
+    )
+
+
+def test_print_monitor_handles_start_and_terminal_transitions(monkeypatch) -> None:
+    async def run() -> list[str]:
+        printer = StatusStreamPrinter(
+            [
+                make_status(PrintStatus.IDLE),
+                make_status(PrintStatus.FILE_CHECKING),
+                make_status(PrintStatus.PRINT_START),
+                make_status(PrintStatus.PRINTING),
+                make_status(PrintStatus.PAUSING),
+                make_status(PrintStatus.PAUSED),
+                make_status(PrintStatus.RESUMING),
+                make_status(PrintStatus.PRINTING),
+                make_status(PrintStatus.STOPPING),
+                make_status(PrintStatus.STOPPED),
+                make_status(PrintStatus.PRINTER_CHECKING),
+                make_status(PrintStatus.PRINTING),
+                make_status(PrintStatus.ERROR),
+            ]
+        )
+        app = make_application(printer)
+        monkeypatch.setattr(
+            monitor_module,
+            "settings",
+            SimpleNamespace(allowed_chat_ids=[42]),
+        )
+        task = asyncio.create_task(monitor_prints(app))
+        await printer.drained.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return [call.args[1] for call in app.bot.send_message.await_args_list]
+
+    messages = asyncio.run(run())
+    assert messages == [
+        "🖨️ Impresión iniciada: part.gcode",
+        "⏹️ Impresión detenida: part.gcode",
+        "🖨️ Impresión iniciada: part.gcode",
+        "⚠️ La impresora reportó un error en: part.gcode (código 7)",
+    ]
+
+
+def test_monitor_notifies_once_for_disconnect_and_recovery(monkeypatch) -> None:
+    class ReconnectingPrinter:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.recovered = asyncio.Event()
+
+        async def watch_status(self):
+            self.calls += 1
+            if self.calls <= 2:
+                raise ConnectionError("printer offline")
+                yield  # Keep this a valid async generator.
+            self.recovered.set()
+            yield make_status(PrintStatus.IDLE)
+            await asyncio.Event().wait()
+
+    async def run() -> list[str]:
+        printer = ReconnectingPrinter()
+        app = make_application(printer)
+        monkeypatch.setattr(
+            monitor_module,
+            "settings",
+            SimpleNamespace(allowed_chat_ids=[42]),
+        )
+        monkeypatch.setattr(monitor_module, "MONITOR_RETRY_DELAY_SECONDS", 0)
+        task = asyncio.create_task(monitor_prints(app))
+        await printer.recovered.wait()
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return [call.args[1] for call in app.bot.send_message.await_args_list]
+
+    messages = asyncio.run(run())
+    assert messages == [
+        "⚠️ Se perdió la conexión con la impresora. Intentaré reconectar.",
+        "✅ Se recuperó la conexión con la impresora.",
+    ]
+
+
+def test_thumbnail_fetch_retries_until_preview_is_available(monkeypatch) -> None:
+    async def run() -> bytes | None:
+        printer = CentauriPrinter("printer.local")
+        to_thread = AsyncMock(side_effect=[None, None, b"rendered-png"])
+        monkeypatch.setattr(printer_module.asyncio, "to_thread", to_thread)
+        monkeypatch.setattr(printer_module, "THUMBNAIL_RETRY_DELAY_SECONDS", 0)
+        result = await printer.print_thumbnail("task-id")
+        assert to_thread.await_count == 3
+        return result
+
+    assert asyncio.run(run()) == b"rendered-png"
+
+
+def test_run_uses_bounded_telegram_bootstrap_retries(monkeypatch) -> None:
+    app = SimpleNamespace(run_polling=Mock())
+    monkeypatch.setattr(bot_module, "build_application", lambda: app)
+    monkeypatch.setattr(
+        bot_module,
+        "settings",
+        SimpleNamespace(allowed_chat_ids=[42], printer_host="printer.local"),
+    )
+
+    bot_module.run()
+
+    app.run_polling.assert_called_once_with(
+        bootstrap_retries=bot_module.TELEGRAM_BOOTSTRAP_RETRIES
+    )
+
+
+def test_control_handler_uses_registered_command_not_message_text(monkeypatch) -> None:
+    async def run() -> tuple[AsyncMock, AsyncMock]:
+        printer = SimpleNamespace(
+            status=AsyncMock(return_value=make_status(PrintStatus.PRINTING)),
+            pause=AsyncMock(),
+        )
+        message = SimpleNamespace(
+            text="/not-the-command",
+            reply_text=AsyncMock(),
+        )
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(id=42),
+            effective_message=message,
+        )
+        context = SimpleNamespace(
+            application=SimpleNamespace(bot_data={"printer": printer})
+        )
+        monkeypatch.setattr(handlers_module, "ALLOWED_CHAT_IDS", {42})
+
+        await handlers_module.control_handler("pausar")(update, context)
+        return printer.pause, message.reply_text
+
+    pause, reply_text = asyncio.run(run())
+    pause.assert_awaited_once()
+    reply_text.assert_awaited_once_with("Impresión pausada.")
