@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from http import HTTPStatus
@@ -143,7 +143,7 @@ class CentauriPrinter:
         self._remember_status(status)
         return status
 
-    async def watch_status(self) -> AsyncIterator[Status]:
+    async def watch_status(self) -> AsyncGenerator[Status]:
         """Yield printer status updates for the lifetime of the connection."""
         async with await self._connect_with_retries() as printer:
             async for status in printer.watch():

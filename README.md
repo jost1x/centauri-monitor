@@ -14,10 +14,15 @@ y obtiene una captura de la cámara integrada.
 - `/foto`: captura actual de la cámara, con hasta 3 intentos ante fallos
   transitorios.
 - `/video [segundos]`: avisa al iniciar, graba y envía un clip MP4; también
+  pausa la suscripción SDCP durante la captura y la reanuda al terminar, y
   reintenta hasta 3 veces ante fallos transitorios. Si omites la duración usa
   `VIDEO_DURATION_SECONDS` (8 segundos por defecto). Admite de 3 a 30 segundos.
 - `/pausar` y `/reanudar`: control de impresión.
 - `/detener`: pide confirmación antes de detener.
+- `/pausar_monitor [minutos]`: cierra temporalmente la suscripción continua
+  SDCP. Se pausa 30 minutos por defecto y luego se reconecta automáticamente;
+  admite entre 1 y 1440 minutos. `/estado` y los controles siguen haciendo
+  consultas puntuales mientras la pausa está activa.
 - Envía avisos a los chats autorizados cuando comienza una impresión, termina o
   la impresora reporta un error o se detiene. Al comenzar, intenta adjuntar la
   miniatura renderizada por la impresora cuando está disponible. También avisa

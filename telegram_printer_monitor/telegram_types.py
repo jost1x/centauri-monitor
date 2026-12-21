@@ -21,6 +21,10 @@ class BotData(TypedDict):
     pending_stop_confirmations: dict[str, StopConfirmation]
     monitor_task: NotRequired[asyncio.Task[None]]
     video_task: NotRequired[asyncio.Task[None]]
+    monitor_pause_event: NotRequired[asyncio.Event]
+    monitor_pause_changed: NotRequired[asyncio.Event]
+    monitor_pause_active: NotRequired[asyncio.Event]
+    monitor_paused_until: NotRequired[float]
 
 
 TelegramContext = CallbackContext[ExtBot[None], dict[Any, Any], dict[Any, Any], BotData]

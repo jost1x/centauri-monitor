@@ -43,6 +43,8 @@ from telegram_printer_monitor.telegram_types import (
 
 ALLOWED_CHAT_IDS = set(settings.allowed_chat_ids)
 VIDEO_DURATION_ARGUMENT_COUNT = 1
+MONITOR_PAUSE_DEFAULT_MINUTES = 30
+MONITOR_PAUSE_MAX_MINUTES = 24 * 60
 STOP_CONFIRMATION_TTL_SECONDS = 120
 ControlName = Literal["pausar", "reanudar", "detener"]
 ControlOperation = Literal["pause", "resume", "stop"]
@@ -115,17 +117,70 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await message.reply_text(
         "Monitor de la Centauri Carbon listo.\n"
         "Usa los botones o los comandos: /estado, /foto, /video [segundos], "
-        "/pausar, /reanudar, /detener",
+        "/pausar, /reanudar, /detener, /pausar_monitor [minutos]",
         reply_markup=ReplyKeyboardMarkup(
             [
                 ["/estado", "/foto"],
                 ["/video", "/pausar", "/reanudar"],
-                ["/detener"],
+                ["/detener", "/pausar_monitor"],
             ],
             resize_keyboard=True,
             is_persistent=True,
             input_field_placeholder="Elige una acción de la impresora",
         ),
+    )
+
+
+async def pause_monitor(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Temporarily close the continuous printer status subscription."""
+    if not authorized(update):
+        await deny(update)
+        return
+    message = update.effective_message
+    if message is None:
+        return
+
+    minutes = MONITOR_PAUSE_DEFAULT_MINUTES
+    if context.args:
+        if len(context.args) != 1:
+            await message.reply_text(
+                f"Uso: /pausar_monitor [minutos], entre 1 y "
+                f"{MONITOR_PAUSE_MAX_MINUTES}."
+            )
+            return
+        try:
+            minutes = int(context.args[0])
+        except ValueError:
+            await message.reply_text(
+                f"Uso: /pausar_monitor [minutos], entre 1 y "
+                f"{MONITOR_PAUSE_MAX_MINUTES}."
+            )
+            return
+        if not 1 <= minutes <= MONITOR_PAUSE_MAX_MINUTES:
+            await message.reply_text(
+                f"La pausa debe ser de 1 a {MONITOR_PAUSE_MAX_MINUTES} minutos."
+            )
+            return
+
+    application = cast(
+        TelegramApplication,
+        cast(Any, cast(TelegramContext, context)).application,
+    )
+    pause_event = cast(asyncio.Event, application.bot_data.get("monitor_pause_event"))
+    pause_until = asyncio.get_running_loop().time() + minutes * 60
+    application.bot_data["monitor_paused_until"] = pause_until
+    pause_event.set()
+    pause_changed = cast(
+        asyncio.Event, application.bot_data.get("monitor_pause_changed")
+    )
+    pause_changed.set()
+    pause_active = cast(asyncio.Event, application.bot_data.get("monitor_pause_active"))
+    monitor_task = application.bot_data.get("monitor_task")
+    if monitor_task is not None and not monitor_task.done():
+        await pause_active.wait()
+    await message.reply_text(
+        f"Pausé el monitor durante {minutes} min y cerré su suscripción SDCP. "
+        "Se reconectará automáticamente al terminar."
     )
 
 
@@ -238,8 +293,8 @@ async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
 
     await message.reply_text(
-        f"🎥 Inicié la grabación de {duration} segundos. "
-        "Te enviaré el video cuando termine."
+        f"🎥 Prepararé y grabaré {duration} segundos. "
+        "Pausaré el monitor SDCP durante la captura y te enviaré el video al terminar."
     )
     task = asyncio.create_task(
         record_and_send_video(application, message.chat_id, duration),
@@ -254,7 +309,33 @@ async def record_and_send_video(
     temporary_file = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
     video_path = Path(temporary_file.name)
     temporary_file.close()
+    pause_event = application.bot_data.get("monitor_pause_event")
+    pause_changed = application.bot_data.get("monitor_pause_changed")
+    pause_active = application.bot_data.get("monitor_pause_active")
+    monitor_task = application.bot_data.get("monitor_task")
+    owns_monitor_pause = False
+    video_pause_until: float | None = None
     try:
+        if (
+            pause_event is not None
+            and pause_changed is not None
+            and pause_active is not None
+            and monitor_task is not None
+            and not monitor_task.done()
+        ):
+            loop = asyncio.get_running_loop()
+            now = loop.time()
+            previous_pause_until = application.bot_data.get("monitor_paused_until", 0.0)
+            already_paused = pause_event.is_set() and previous_pause_until > now
+            if not already_paused:
+                pause_active.clear()
+                video_pause_until = now + duration + 60
+                application.bot_data["monitor_paused_until"] = video_pause_until
+                owns_monitor_pause = True
+            pause_event.set()
+            pause_changed.set()
+            await pause_active.wait()
+
         await application.bot_data["printer"].record_video(video_path, duration)
         with video_path.open("rb") as clip:
             await application.bot.send_video(
@@ -276,6 +357,16 @@ async def record_and_send_video(
             chat_id, "No pude grabar el video de la cámara."
         )
     finally:
+        if (
+            owns_monitor_pause
+            and video_pause_until is not None
+            and application.bot_data.get("monitor_paused_until") == video_pause_until
+        ):
+            application.bot_data["monitor_paused_until"] = (
+                asyncio.get_running_loop().time()
+            )
+            if pause_changed is not None:
+                pause_changed.set()
         video_path.unlink(missing_ok=True)
         if application.bot_data.get("video_task") is asyncio.current_task():
             del application.bot_data["video_task"]

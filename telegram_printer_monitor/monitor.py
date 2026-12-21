@@ -1,9 +1,12 @@
 """Background print monitoring and Telegram notifications."""
 
 import asyncio
+import contextlib
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from loguru import logger
+from pycentauri import Status
 from pycentauri.models import PrintStatus
 
 from telegram_printer_monitor.config import settings
@@ -80,9 +83,59 @@ async def notify_chats(application: TelegramApplication, message: str) -> None:
             logger.exception("Could not send notification to chat {}", chat_id)
 
 
+async def watch_until_paused(
+    printer: CentauriPrinter, pause_event: asyncio.Event
+) -> AsyncIterator[Status]:
+    """Read the SDCP stream until a command asks the monitor to disconnect."""
+    stream = printer.watch_status()
+    status_task: asyncio.Task[Status] | None = None
+    pause_task: asyncio.Task[bool] | None = None
+    try:
+        while True:
+            status_task = asyncio.create_task(anext(stream))
+            pause_task = asyncio.create_task(pause_event.wait())
+            done, _ = await asyncio.wait(
+                {status_task, pause_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if pause_task in done:
+                status_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                    await status_task
+                status_task = None
+                return
+            pause_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await pause_task
+            pause_task = None
+            try:
+                yield status_task.result()
+            except StopAsyncIteration:
+                return
+            finally:
+                status_task = None
+    finally:
+        for task in (status_task, pause_task):
+            if task is not None and not task.done():
+                task.cancel()
+        if status_task is not None:
+            await asyncio.gather(status_task, return_exceptions=True)
+        if pause_task is not None:
+            await asyncio.gather(pause_task, return_exceptions=True)
+        await stream.aclose()
+
+
 async def monitor_prints(application: TelegramApplication) -> None:
     """Notify authorized chats when an observed print starts, completes, or fails."""
     printer: CentauriPrinter = application.bot_data["printer"]
+    pause_event: asyncio.Event = application.bot_data.setdefault(
+        "monitor_pause_event", asyncio.Event()
+    )
+    pause_changed: asyncio.Event = application.bot_data.setdefault(
+        "monitor_pause_changed", asyncio.Event()
+    )
+    pause_active: asyncio.Event = application.bot_data.setdefault(
+        "monitor_pause_active", asyncio.Event()
+    )
     active_print = False
     filename: str | None = None
     first_status = True
@@ -92,8 +145,23 @@ async def monitor_prints(application: TelegramApplication) -> None:
     connection_alerts = ConnectionAlertCooldown(CONNECTION_ALERT_COOLDOWN_SECONDS)
 
     while True:
+        if pause_event.is_set():
+            pause_until = application.bot_data.get("monitor_paused_until", 0.0)
+            remaining = pause_until - asyncio.get_running_loop().time()
+            if remaining > 0:
+                pause_active.set()
+                pause_changed.clear()
+                try:
+                    await asyncio.wait_for(pause_changed.wait(), timeout=remaining)
+                except TimeoutError:
+                    pass
+                continue
+            pause_event.clear()
+            pause_active.clear()
+            pause_changed.clear()
+            logger.info("Resuming SDCP monitoring after temporary pause")
         try:
-            async for status in printer.watch_status():
+            async for status in watch_until_paused(printer, pause_event):
                 if disconnected:
                     if connection_alerts.on_reconnect():
                         await notify_chats(
@@ -144,6 +212,9 @@ async def monitor_prints(application: TelegramApplication) -> None:
                     active_print = False
                     filename = None
                 first_status = False
+            if pause_event.is_set():
+                pause_active.set()
+                continue
             raise ConnectionError("printer status stream ended")
         except asyncio.CancelledError:
             raise
@@ -171,11 +242,21 @@ async def monitor_prints(application: TelegramApplication) -> None:
                         f"{consecutive_connection_failures} intentos. "
                         "Seguiré intentando reconectar.",
                     )
-            await asyncio.sleep(retry_delay)
+            if pause_event.is_set():
+                pause_active.set()
+                continue
+            try:
+                await asyncio.wait_for(pause_event.wait(), timeout=retry_delay)
+            except TimeoutError:
+                pass
             retry_delay = next_retry_delay(retry_delay)
 
 
 async def start_monitor(application: TelegramApplication) -> None:
+    application.bot_data["monitor_pause_event"] = asyncio.Event()
+    application.bot_data["monitor_pause_changed"] = asyncio.Event()
+    application.bot_data["monitor_pause_active"] = asyncio.Event()
+    application.bot_data["monitor_paused_until"] = 0.0
     application.bot_data["monitor_task"] = asyncio.create_task(
         monitor_prints(application), name="printer-status-monitor"
     )
